@@ -8,7 +8,7 @@ import {
   query,
   orderBy,
   limit
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
 import { getLocalDateKey, shiftDateKey, generateId, CATEGORIES } from './utils.js';
 

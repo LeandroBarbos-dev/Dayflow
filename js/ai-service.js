@@ -1,4 +1,5 @@
 import { CATEGORIES } from './utils.js';
+import { getFirebaseAIModel } from './firebase-service.js';
 
 const KEY_STORAGE = 'dayflow_gemini_api_key';
 const MODEL_STORAGE = 'dayflow_gemini_model';
@@ -173,16 +174,40 @@ export function parseAIPlanResponse(rawText) {
 }
 
 export async function generatePlanWithGemini(state, userRequest, mode = 'reorganize_day') {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    throw new Error('Configure sua chave da Gemini API primeiro nas Configurações.');
+  const customApiKey = getGeminiApiKey();
+  const modelName = getGeminiModel();
+  const prompt = buildExternalPrompt(state, userRequest, mode);
+
+  // Modo padrão (zero burocracia): Firebase AI Logic nativo do projeto
+  if (!customApiKey) {
+    try {
+      const model = getFirebaseAIModel(modelName, {
+        responseMimeType: 'application/json',
+        temperature: 0.4
+      });
+      const result = await model.generateContent(prompt);
+      const rawText = result?.response?.text?.() || '';
+      return parseAIPlanResponse(rawText);
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('403') ||
+        msg.includes('not been used') ||
+        msg.includes('API has not been')
+      ) {
+        throw new Error(
+          'Ative o Firebase AI Logic (Gemini Developer API) no console do projeto dayflow-leandro-2026 > AI Logic para usar sem chave.'
+        );
+      }
+      throw new Error(msg || 'Falha ao consultar o Firebase AI Logic.');
+    }
   }
 
-  const model = getGeminiModel();
-  const prompt = buildExternalPrompt(state, userRequest, mode);
+  // Modo opcional (BYOK): chave personalizada do Google AI Studio
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    modelName
+  )}:generateContent?key=${encodeURIComponent(customApiKey)}`;
 
   const res = await fetch(url, {
     method: 'POST',

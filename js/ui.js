@@ -794,8 +794,9 @@ function renderAIPlanPreviewHtml(plan) {
 
 export function openAIModal(defaultTab = null) {
   pendingAIPlan = null;
-  const hasKey = Boolean(getGeminiApiKey());
-  const initialTab = defaultTab || (hasKey ? 'direct' : 'bridge');
+  const hasCustomKey = Boolean(getGeminiApiKey());
+  const initialTab = defaultTab || 'direct';
+  const providerLabel = hasCustomKey ? 'Chave personalizada (AI Studio)' : 'Firebase AI Logic (automático)';
 
   const modeSelectHtml = `
     <div class="form-group">
@@ -826,18 +827,11 @@ export function openAIModal(defaultTab = null) {
 
       <!-- Direct Gemini Panel -->
       <div id="ai-panel-direct" class="${initialTab === 'direct' ? '' : 'hidden'}">
-        ${
-          !hasKey
-            ? `<div class="alert alert-info">
-                 Configure sua chave gratuita do <strong>Google AI Studio</strong> (fica salva só no seu navegador, nunca vai para o GitHub):
-                 <div style="display:flex;gap:6px;margin-top:8px">
-                   <input class="input" type="password" id="ai-inline-key" placeholder="Cole sua Gemini API Key..." />
-                   <button type="button" class="btn btn-primary btn-sm" id="btn-save-inline-key">Salvar</button>
-                 </div>
-               </div>`
-            : `<p class="muted" style="font-size:0.78rem;margin:0 0 10px">Usando modelo <code>${escapeHtml(getGeminiModel())}</code> · <button type="button" class="link-btn" id="btn-ai-open-settings">Alterar nas configurações</button></p>`
-        }
-        <button type="button" class="btn btn-ai btn-full" id="btn-run-gemini" ${!hasKey ? 'disabled' : ''}>✦ Gerar plano com Gemini</button>
+        <p class="muted" style="font-size:0.78rem;margin:0 0 10px">
+          Conectado via <strong>${escapeHtml(providerLabel)}</strong> · modelo <code>${escapeHtml(getGeminiModel())}</code> ·
+          <button type="button" class="link-btn" id="btn-ai-open-settings">Configurar</button>
+        </p>
+        <button type="button" class="btn btn-ai btn-full" id="btn-run-gemini">✦ Gerar plano com Gemini</button>
       </div>
 
       <!-- External AI Bridge Panel -->
@@ -996,8 +990,8 @@ export function openSettingsModal(user, onSignOut) {
       </div>
 
       <form id="form-gemini-settings" class="form-group" style="border-top:1px solid var(--border);padding-top:12px">
-        <label>IA — Gemini API Key (salva apenas neste navegador)</label>
-        <input class="input" type="password" name="geminiKey" value="${escapeHtml(currentKey)}" placeholder="Cole sua chave do Google AI Studio (aistudio.google.com)" style="margin-bottom:8px" />
+        <label>IA — Gemini API Key opcional (deixe vazio para usar Firebase AI Logic automático)</label>
+        <input class="input" type="password" name="geminiKey" value="${escapeHtml(currentKey)}" placeholder="Opcional: deixe vazio para Firebase AI Logic" style="margin-bottom:8px" />
         <label>Modelo Gemini</label>
         <select class="select" name="geminiModel" style="margin-bottom:8px">
           <option value="gemini-2.5-flash" ${currentModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Recomendado / Rápido)</option>

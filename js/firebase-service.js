@@ -1,4 +1,4 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -6,17 +6,23 @@ import {
   signInWithRedirect,
   signOut as fbSignOut,
   onAuthStateChanged
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js';
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
+import {
+  getAI,
+  getGenerativeModel,
+  GoogleAIBackend
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-ai.js';
 import { firebaseConfig, ALLOWED_UID } from './firebase-config.js';
 
 let app = null;
 let auth = null;
 let db = null;
+let ai = null;
 
 export function isFirebaseConfigured() {
   return Boolean(
@@ -41,7 +47,7 @@ export function isAuthorizedUser(user) {
 
 export function initFirebase() {
   if (!isFirebaseConfigured()) {
-    return { configured: false, app: null, auth: null, db: null };
+    return { configured: false, app: null, auth: null, db: null, ai: null };
   }
 
   if (!app) {
@@ -52,13 +58,24 @@ export function initFirebase() {
         tabManager: persistentMultipleTabManager()
       })
     });
+    ai = getAI(app, { backend: new GoogleAIBackend() });
   }
 
-  return { configured: true, app, auth, db };
+  return { configured: true, app, auth, db, ai };
 }
 
 export function getDb() {
   return db;
+}
+
+export function getFirebaseAIModel(modelName, generationConfig) {
+  if (!ai) {
+    throw new Error('Firebase AI Logic não inicializado.');
+  }
+  return getGenerativeModel(ai, {
+    model: modelName,
+    generationConfig
+  });
 }
 
 export function subscribeAuth(callback) {
