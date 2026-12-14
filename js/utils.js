@@ -1,0 +1,89 @@
+export const CATEGORIES = [
+  { id: 'treino', label: 'Treino', color: '#10b981', bg: '#ecfdf5' },
+  { id: 'ingles', label: 'Inglês', color: '#3b82f6', bg: '#eff6ff' },
+  { id: 'projetos', label: 'Projetos', color: '#6366f1', bg: '#eef2ff' },
+  { id: 'casa', label: 'Casa', color: '#f59e0b', bg: '#fffbeb' },
+  { id: 'lazer', label: 'Lazer', color: '#ec4899', bg: '#fdf2f8' },
+  { id: 'estudos', label: 'Estudos', color: '#8b5cf6', bg: '#f5f3ff' },
+  { id: 'outros', label: 'Outros', color: '#64748b', bg: '#f8fafc' }
+];
+
+export function getCategoryMeta(categoryId) {
+  return CATEGORIES.find((c) => c.id === categoryId) || CATEGORIES[CATEGORIES.length - 1];
+}
+
+export function getLocalDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  date.setDate(date.getDate() + deltaDays);
+  return getLocalDateKey(date);
+}
+
+export function formatDateLabel(dateKey) {
+  const today = getLocalDateKey();
+  if (dateKey === today) return 'Hoje';
+  if (dateKey === shiftDateKey(today, -1)) return 'Ontem';
+  if (dateKey === shiftDateKey(today, 1)) return 'Amanhã';
+
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  return date.toLocaleDateString('pt-BR', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short'
+  });
+}
+
+export function formatDurationCompact(totalSeconds) {
+  const secs = Math.max(0, Math.floor(totalSeconds || 0));
+  const hours = Math.floor(secs / 3600);
+  const minutes = Math.floor((secs % 3600) / 60);
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m`;
+  }
+  return `${secs}s`;
+}
+
+export function formatTimerClock(totalSeconds) {
+  const secs = Math.max(0, Math.floor(totalSeconds || 0));
+  const hours = Math.floor(secs / 3600);
+  const minutes = Math.floor((secs % 3600) / 60);
+  const seconds = secs % 60;
+  return [hours, minutes, seconds]
+    .map((v) => String(v).padStart(2, '0'))
+    .join(':');
+}
+
+export function formatTimeHM(timestampMs) {
+  if (!timestampMs) return '--:--';
+  return new Date(timestampMs).toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+export function generateId(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}

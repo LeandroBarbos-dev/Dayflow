@@ -1,0 +1,18 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Regra inicial: garante que cada usuário autenticado acesse apenas sua própria árvore.
+    // Após o primeiro login, adicione `&& request.auth.uid == "SEU_UID_AQUI"` para travar apenas no seu UID.
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/{document=**} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
