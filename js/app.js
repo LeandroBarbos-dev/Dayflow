@@ -8,6 +8,10 @@ import {
 import { store } from './store.js';
 import { shiftDateKey, getLocalDateKey } from './utils.js';
 import {
+  applyTheme,
+  getSavedTheme,
+  cycleTheme,
+  showToast,
   setCurrentView,
   renderCurrentView,
   updateActiveTimerDisplay,
@@ -16,11 +20,16 @@ import {
   openRoutineModal,
   openGoalModal,
   openManualLogModal,
+  openAIModal,
+  openSettingsModal,
   closeModal,
   setExpandedBlockId,
+  setExpandedTodayGoalId,
   setInsightsRange,
   createSubtaskFromInput
 } from './ui.js';
+
+let currentUser = null;
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
@@ -60,17 +69,33 @@ function bindGlobalEvents() {
     store.setDate(getLocalDateKey());
   });
 
-  // Topbar quick add
+  // Topbar & Sidebar tools
   document.getElementById('btn-quick-add')?.addEventListener('click', () => {
     openBlockModal();
   });
 
-  // Active banner actions
-  document.getElementById('btn-pause-active')?.addEventListener('click', () => {
-    store.stopActiveSession({ markDone: false });
+  [document.getElementById('btn-open-ai-desktop'), document.getElementById('btn-open-ai-topbar')].forEach((btn) => {
+    btn?.addEventListener('click', () => openAIModal());
   });
-  document.getElementById('btn-finish-active')?.addEventListener('click', () => {
-    store.stopActiveSession({ markDone: true });
+
+  document.getElementById('btn-theme-desktop')?.addEventListener('click', () => {
+    cycleTheme();
+  });
+
+  const handleOpenSettings = () => openSettingsModal(currentUser, signOutUser);
+  [document.getElementById('btn-settings-desktop'), document.getElementById('btn-settings-mobile')].forEach((btn) => {
+    btn?.addEventListener('click', handleOpenSettings);
+  });
+  document.addEventListener('dayflow:open-settings', handleOpenSettings);
+
+  // Active banner actions
+  document.getElementById('btn-pause-active')?.addEventListener('click', async () => {
+    await store.stopActiveSession({ markDone: false });
+    showToast('Atividade pausada e tempo registrado.');
+  });
+  document.getElementById('btn-finish-active')?.addEventListener('click', async () => {
+    await store.stopActiveSession({ markDone: true });
+    showToast('Atividade finalizada e registrada!');
   });
 
   // Auth buttons
@@ -83,9 +108,7 @@ function bindGlobalEvents() {
     }
   });
 
-  [document.getElementById('btn-logout-desktop'), document.getElementById('btn-logout-mobile')].forEach((btn) => {
-    btn?.addEventListener('click', () => signOutUser());
-  });
+  document.getElementById('btn-logout-desktop')?.addEventListener('click', () => signOutUser());
 
   // Modal close
   document.getElementById('modal-close')?.addEventListener('click', closeModal);
@@ -103,17 +126,37 @@ function bindGlobalEvents() {
     if (action === 'toggle-expand') {
       setExpandedBlockId(id);
       renderCurrentView(store.state);
+    } else if (action === 'toggle-today-goal') {
+      setExpandedTodayGoalId(id);
+      renderCurrentView(store.state);
+    } else if (action === 'go-goals') {
+      setCurrentView('goals');
+    } else if (action === 'open-ai') {
+      openAIModal();
     } else if (action === 'toggle-done') {
       e.stopPropagation();
       await store.toggleBlockDone(id);
     } else if (action === 'start-block') {
       await store.startBlockSession(id);
+      showToast('Cronômetro iniciado!');
     } else if (action === 'finish-active') {
       await store.stopActiveSession({ markDone: true });
+      showToast('Atividade finalizada e registrada!');
     } else if (action === 'move-up') {
       await store.moveBlock(id, -1);
     } else if (action === 'move-down') {
       await store.moveBlock(id, 1);
+    } else if (action === 'move-tomorrow') {
+      const tomorrowKey = shiftDateKey(store.state.selectedDate, 1);
+      const moved = await store.moveBlockToDate(id, tomorrowKey);
+      if (moved) showToast('Bloco movido para o dia seguinte.');
+    } else if (action === 'pull-yesterday') {
+      const count = await store.pullPendingFromYesterday();
+      if (count > 0) {
+        showToast(`${count} bloco(s) pendente(s) trazido(s) de ontem!`);
+      } else {
+        showToast('Nenhum pendente novo encontrado no dia anterior.');
+      }
     } else if (action === 'open-add-block') {
       openBlockModal();
     } else if (action === 'edit-block') {
@@ -121,11 +164,14 @@ function bindGlobalEvents() {
       if (block) openBlockModal(block);
     } else if (action === 'delete-block') {
       await store.deleteBlock(id);
+      showToast('Bloco removido.');
     } else if (action === 'apply-routine') {
-      await store.applyRoutineToDay(id);
+      const added = await store.applyRoutineToDay(id);
+      if (added) showToast(`Rotina aplicada (+${added} blocos)!`);
     } else if (action === 'apply-routine-go') {
-      await store.applyRoutineToDay(id);
+      const added = await store.applyRoutineToDay(id);
       setCurrentView('today');
+      if (added) showToast(`Rotina aplicada (+${added} blocos)!`);
     } else if (action === 'open-add-routine') {
       openRoutineModal();
     } else if (action === 'edit-routine') {
@@ -133,6 +179,7 @@ function bindGlobalEvents() {
       if (routine) openRoutineModal(routine);
     } else if (action === 'delete-routine') {
       await store.deleteRoutine(id);
+      showToast('Rotina removida.');
     } else if (action === 'open-add-goal') {
       openGoalModal();
     } else if (action === 'edit-goal') {
@@ -140,12 +187,17 @@ function bindGlobalEvents() {
       if (goal) openGoalModal(goal);
     } else if (action === 'delete-goal') {
       await store.deleteGoal(id);
+      showToast('Meta removida.');
     } else if (action === 'delete-subtask') {
       await store.deleteGoalSubtask(target.dataset.goalId, target.dataset.subId);
     } else if (action === 'open-manual-log') {
       openManualLogModal();
+    } else if (action === 'edit-log') {
+      const log = store.state.timeLogs.find((l) => l.id === id);
+      if (log) openManualLogModal(log);
     } else if (action === 'delete-log') {
       await store.deleteTimeLog(id);
+      showToast('Registro excluído.');
     } else if (action === 'set-range') {
       setInsightsRange(target.dataset.range);
       renderCurrentView(store.state);
@@ -161,7 +213,16 @@ function bindGlobalEvents() {
   });
 
   document.getElementById('view-container')?.addEventListener('submit', async (e) => {
-    if (e.target.classList.contains('add-subtask-form')) {
+    if (e.target.id === 'quick-add-inline-form') {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const title = String(fd.get('quickTitle') || '').trim();
+      const category = String(fd.get('quickCategory') || 'projetos');
+      if (!title) return;
+      await store.addBlock({ title, category, plannedMinutes: 30 });
+      e.target.reset();
+      showToast('Bloco adicionado!');
+    } else if (e.target.classList.contains('add-subtask-form')) {
       e.preventDefault();
       const input = e.target.querySelector('input[name="subtaskTitle"]');
       if (input && input.value.trim()) {
@@ -183,8 +244,11 @@ function bindGlobalEvents() {
   });
 
   document.getElementById('modal-body')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
     const form = e.target;
+    if (!['form-block', 'form-routine', 'form-goal', 'form-manual-log'].includes(form.id)) {
+      return;
+    }
+    e.preventDefault();
     const fd = new FormData(form);
 
     if (form.id === 'form-block') {
@@ -198,8 +262,10 @@ function bindGlobalEvents() {
       };
       if (editId) {
         await store.updateBlock(editId, payload);
+        showToast('Bloco atualizado!');
       } else {
         await store.addBlock(payload);
+        showToast('Bloco adicionado!');
       }
       closeModal();
     } else if (form.id === 'form-routine') {
@@ -220,6 +286,7 @@ function bindGlobalEvents() {
         blocks
       });
       closeModal();
+      showToast('Rotina salva!');
     } else if (form.id === 'form-goal') {
       const editId = form.dataset.editId;
       const existing = editId ? store.state.goals.find((g) => g.id === editId) : null;
@@ -242,7 +309,9 @@ function bindGlobalEvents() {
         subtasks
       });
       closeModal();
+      showToast('Meta salva!');
     } else if (form.id === 'form-manual-log') {
+      const editId = form.dataset.editId;
       const date = String(fd.get('date'));
       const startHM = String(fd.get('startHM'));
       const endHM = String(fd.get('endHM'));
@@ -251,23 +320,37 @@ function bindGlobalEvents() {
       if (endTime <= startTime) {
         endTime += 24 * 60 * 60 * 1000;
       }
-      await store.addManualLog({
+      const payload = {
         date,
         title: String(fd.get('title') || ''),
         category: String(fd.get('category') || 'projetos'),
         startTime,
         endTime
-      });
+      };
+      if (editId) {
+        await store.updateTimeLog(editId, payload);
+        showToast('Registro atualizado!');
+      } else {
+        await store.addManualLog(payload);
+        showToast('Registro adicionado!');
+      }
       closeModal();
     }
   });
 
   // Online/offline listeners
-  window.addEventListener('online', () => store.setOnline(true));
-  window.addEventListener('offline', () => store.setOnline(false));
+  window.addEventListener('online', () => {
+    store.setOnline(true);
+    showToast('Conexão restabelecida — sincronizando...');
+  });
+  window.addEventListener('offline', () => {
+    store.setOnline(false);
+    showToast('Modo offline ativo (alterações salvas localmente).');
+  });
 }
 
 function startApp() {
+  applyTheme(getSavedTheme());
   registerServiceWorker();
   bindGlobalEvents();
 
@@ -292,6 +375,7 @@ function startApp() {
   }, 1000);
 
   subscribeAuth((user, err) => {
+    currentUser = user;
     const authScreen = document.getElementById('auth-screen');
     const appShell = document.getElementById('app-shell');
 

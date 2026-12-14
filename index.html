@@ -82,11 +82,23 @@
         </button>
       </nav>
 
+      <div class="sidebar-tools">
+        <button id="btn-open-ai-desktop" class="btn btn-ai btn-full btn-sm">
+          <span>✦</span> Organizar com IA
+        </button>
+      </div>
+
       <div class="sidebar-footer">
         <div id="uid-banner" class="uid-banner hidden"></div>
-        <div class="sync-pill" id="sync-status-desktop">
-          <span class="status-dot"></span>
-          <span class="status-text">Sincronizado</span>
+        <div class="sync-row">
+          <div class="sync-pill" id="sync-status-desktop">
+            <span class="status-dot"></span>
+            <span class="status-text">Sincronizado</span>
+          </div>
+          <div style="display:flex;gap:4px">
+            <button id="btn-theme-desktop" class="icon-btn icon-btn-sm" title="Alternar tema" aria-label="Alternar tema">◐</button>
+            <button id="btn-settings-desktop" class="icon-btn icon-btn-sm" title="Configurações e Backup" aria-label="Configurações">⚙</button>
+          </div>
         </div>
         <div class="user-row">
           <img id="user-avatar" class="avatar" src="" alt="" />
@@ -114,11 +126,12 @@
         </div>
 
         <div class="topbar-right">
-          <div class="sync-pill mobile-only" id="sync-status-mobile">
+          <div class="sync-pill mobile-only" id="sync-status-mobile" title="Status de sincronização">
             <span class="status-dot"></span>
           </div>
+          <button id="btn-open-ai-topbar" class="btn btn-ai btn-sm" title="Organizar rotina com IA">✦ IA</button>
           <button id="btn-quick-add" class="btn btn-primary btn-sm">+ Bloco</button>
-          <button id="btn-logout-mobile" class="icon-btn mobile-only" title="Sair" aria-label="Sair">⎋</button>
+          <button id="btn-settings-mobile" class="icon-btn mobile-only" title="Configurações, Tema e UID" aria-label="Configurações">⚙</button>
         </div>
       </header>
 
@@ -173,6 +186,9 @@
       <div id="modal-body" class="modal-body"></div>
     </div>
   </div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script type="module" src="./js/app.js"></script>
 </body>

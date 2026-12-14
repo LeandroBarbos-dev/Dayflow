@@ -6,14 +6,67 @@ import {
   formatDurationCompact,
   formatTimerClock,
   formatTimeHM,
+  timestampToInputHM,
   getLocalDateKey,
   escapeHtml,
   generateId
 } from './utils.js';
+import {
+  getGeminiApiKey,
+  setGeminiApiKey,
+  getGeminiModel,
+  setGeminiModel,
+  buildExternalPrompt,
+  parseAIPlanResponse,
+  generatePlanWithGemini
+} from './ai-service.js';
+import { isUidLocked } from './firebase-service.js';
 
 let currentView = 'today';
 let expandedBlockId = null;
+let expandedTodayGoalId = null;
 let insightsRange = '7d'; // 'today' | '7d' | 'all'
+let pendingAIPlan = null;
+
+/* Theme */
+const THEME_KEY = 'dayflow_theme';
+
+export function getSavedTheme() {
+  return localStorage.getItem(THEME_KEY) || 'auto';
+}
+
+export function applyTheme(theme) {
+  const mode = theme || 'auto';
+  localStorage.setItem(THEME_KEY, mode);
+  if (mode === 'light' || mode === 'dark') {
+    document.documentElement.setAttribute('data-theme', mode);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+}
+
+export function cycleTheme() {
+  const current = getSavedTheme();
+  const next = current === 'auto' ? 'dark' : current === 'dark' ? 'light' : 'auto';
+  applyTheme(next);
+  const labels = { auto: 'Tema: Automático', dark: 'Tema: Escuro', light: 'Tema: Claro' };
+  showToast(labels[next]);
+}
+
+/* Toasts */
+export function showToast(message, { isError = false, duration = 2600 } = {}) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = `toast ${isError ? 'toast-error' : ''}`;
+  el.textContent = message;
+  container.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => {
+    el.classList.remove('show');
+    setTimeout(() => el.remove(), 220);
+  }, duration);
+}
 
 export function setCurrentView(view) {
   currentView = view;
@@ -92,17 +145,36 @@ function renderCategoryPill(categoryId) {
   return `<span class="cat-pill" style="color:${cat.color};background:${cat.bg}">${escapeHtml(cat.label)}</span>`;
 }
 
+function categoryOptions(selected) {
+  return CATEGORIES.map(
+    (c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
+  ).join('');
+}
+
 function renderTodayView(state) {
   const blocks = state.dayBlocks;
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
   const doneCount = blocks.filter((b) => b.status === 'done').length;
 
+  const quickInlineHtml = `
+    <form id="quick-add-inline-form" class="quick-add-form">
+      <input class="input" name="quickTitle" placeholder="+ Adicionar bloco rápido..." autocomplete="off" required />
+      <select class="select" name="quickCategory" aria-label="Categoria">
+        ${categoryOptions('projetos')}
+      </select>
+      <button class="btn btn-primary btn-sm" type="submit">Add</button>
+    </form>
+  `;
+
   const blocksHtml =
     blocks.length === 0
       ? `<div class="empty-state">
            <p>Nenhum bloco planejado para ${escapeHtml(formatDateLabel(state.selectedDate))}.</p>
-           <button class="btn btn-primary btn-sm" data-action="open-add-block">+ Adicionar bloco</button>
+           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+             <button class="btn btn-primary btn-sm" data-action="open-add-block">+ Bloco detalhado</button>
+             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Montar dia com IA</button>
+           </div>
          </div>`
       : `<div class="block-list">
            ${blocks
@@ -146,6 +218,7 @@ function renderTodayView(state) {
                               <div style="display:flex;gap:6px">
                                 <button class="icon-btn" data-action="move-up" data-id="${escapeHtml(b.id)}" ${idx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
                                 <button class="icon-btn" data-action="move-down" data-id="${escapeHtml(b.id)}" ${idx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
+                                <button class="btn btn-ghost btn-sm" data-action="move-tomorrow" data-id="${escapeHtml(b.id)}" title="Mover para o dia seguinte">→ Amanhã</button>
                               </div>
                               <div style="display:flex;gap:6px">
                                 <button class="btn btn-ghost btn-sm" data-action="edit-block" data-id="${escapeHtml(b.id)}">Editar</button>
@@ -185,6 +258,52 @@ function renderTodayView(state) {
     })
     .join('');
 
+  // Compact active goals card (Progressive disclosure)
+  const activeGoals = state.goals.filter((g) => {
+    const subs = g.subtasks || [];
+    return subs.length === 0 || subs.some((s) => !s.done);
+  });
+
+  const goalsCompactHtml =
+    activeGoals.length > 0
+      ? activeGoals
+          .slice(0, 4)
+          .map((g) => {
+            const subs = g.subtasks || [];
+            const done = subs.filter((s) => s.done).length;
+            const pct = subs.length > 0 ? Math.round((done / subs.length) * 100) : 0;
+            const isOpen = expandedTodayGoalId === g.id;
+            return `
+              <div class="compact-goal">
+                <div class="compact-goal-header" data-action="toggle-today-goal" data-id="${escapeHtml(g.id)}">
+                  <span style="font-weight:500">${escapeHtml(g.title)}</span>
+                  <span class="muted" style="font-size:0.78rem">${done}/${subs.length}</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" style="width:${pct}%"></div>
+                </div>
+                ${
+                  isOpen && subs.length > 0
+                    ? `<div class="subtask-list" style="margin-top:8px">
+                         ${subs
+                           .map(
+                             (st) => `
+                               <label class="subtask-left ${st.done ? 'muted' : ''}" style="font-size:0.82rem">
+                                 <input type="checkbox" ${st.done ? 'checked' : ''} data-action="toggle-subtask" data-goal-id="${escapeHtml(g.id)}" data-sub-id="${escapeHtml(st.id)}" />
+                                 <span style="${st.done ? 'text-decoration:line-through' : ''}">${escapeHtml(st.title)}</span>
+                               </label>
+                             `
+                           )
+                           .join('')}
+                       </div>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('')
+      : `<p class="muted" style="font-size:0.83rem;margin:0">Todas as metas concluídas ou nenhuma cadastrada.</p>`;
+
   const routinesQuick =
     state.routines.length > 0
       ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
@@ -195,15 +314,21 @@ function renderTodayView(state) {
              )
              .join('')}
          </div>`
-      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos na aba Rotinas para preencher o dia com 1 toque.</p>`;
+      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos na aba Rotinas ou gere com IA para preencher o dia com 1 toque.</p>`;
 
   return `
     <div class="section-header">
       <h2>Fluxo do Dia</h2>
-      <span class="muted" style="font-size:0.85rem">${doneCount}/${blocks.length} concluídos</span>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="muted" style="font-size:0.84rem">${doneCount}/${blocks.length} feitos</span>
+        <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Importar blocos pendentes do dia anterior">↺ Pendentes de ontem</button>
+      </div>
     </div>
     <div class="grid-today">
-      <div>${blocksHtml}</div>
+      <div>
+        ${quickInlineHtml}
+        ${blocksHtml}
+      </div>
       <div style="display:flex;flex-direction:column;gap:14px">
         <div class="card">
           <div class="stat-row" style="margin-bottom:10px">
@@ -213,7 +338,17 @@ function renderTodayView(state) {
           ${catRows || '<p class="muted" style="font-size:0.83rem;margin:0">Inicie um bloco para registrar tempo real.</p>'}
         </div>
         <div class="card">
-          <h3 class="card-title">Aplicar rotina flexível</h3>
+          <div class="stat-row" style="margin-bottom:6px">
+            <h3 class="card-title" style="margin:0">Metas ativas</h3>
+            <button class="link-btn" data-action="go-goals">Ver todas</button>
+          </div>
+          ${goalsCompactHtml}
+        </div>
+        <div class="card">
+          <div class="stat-row" style="margin-bottom:4px">
+            <h3 class="card-title" style="margin:0">Aplicar rotina flexível</h3>
+            <button class="link-btn" data-action="open-ai">✦ Gerar com IA</button>
+          </div>
           ${routinesQuick}
         </div>
       </div>
@@ -226,7 +361,10 @@ function renderRoutinesView(state) {
     state.routines.length === 0
       ? `<div class="empty-state">
            <p>Nenhuma rotina flexível cadastrada ainda.</p>
-           <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
+           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+             <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
+             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Criar com IA</button>
+           </div>
          </div>`
       : `<div class="grid-cards">
            ${state.routines
@@ -262,7 +400,10 @@ function renderRoutinesView(state) {
   return `
     <div class="section-header">
       <h2>Rotinas Flexíveis</h2>
-      <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Nova rotina</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-ai btn-sm" data-action="open-ai">✦ IA</button>
+        <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Nova rotina</button>
+      </div>
     </div>
     ${cards}
   `;
@@ -273,7 +414,10 @@ function renderGoalsView(state) {
     state.goals.length === 0
       ? `<div class="empty-state">
            <p>Nenhuma meta ou sprint de férias cadastrado ainda.</p>
-           <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Criar primeira meta</button>
+           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+             <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Criar primeira meta</button>
+             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Quebrar meta com IA</button>
+           </div>
          </div>`
       : `<div class="grid-cards">
            ${state.goals
@@ -334,7 +478,10 @@ function renderGoalsView(state) {
   return `
     <div class="section-header">
       <h2>Metas & Sprints</h2>
-      <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Nova meta</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-ai btn-sm" data-action="open-ai">✦ IA</button>
+        <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Nova meta</button>
+      </div>
     </div>
     ${cards}
   `;
@@ -393,6 +540,7 @@ function renderInsightsView(state) {
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                   <strong>${formatDurationCompact(l.durationSeconds)}</strong>
+                  <button class="link-btn" data-action="edit-log" data-id="${escapeHtml(l.id)}" title="Editar registro">Editar</button>
                   <button class="link-btn" data-action="delete-log" data-id="${escapeHtml(l.id)}" title="Excluir registro">✕</button>
                 </div>
               </div>
@@ -439,14 +587,9 @@ export function openModal(title, bodyHtml) {
 }
 
 export function closeModal() {
+  pendingAIPlan = null;
   document.getElementById('modal-backdrop').classList.add('hidden');
   document.getElementById('modal-body').innerHTML = '';
-}
-
-function categoryOptions(selected) {
-  return CATEGORIES.map(
-    (c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
-  ).join('');
 }
 
 export function openBlockModal(existing = null) {
@@ -555,7 +698,7 @@ export function openGoalModal(existing = null) {
          !existing
            ? `<div class="form-group">
                 <label>Objetivos menores iniciais (1 por linha, opcional)</label>
-                <textarea class="textarea" name="subtasksText" rows="3" placeholder="Configurar Firebase&#10;Criar tela inicial&#10;Publicar na Vercel"></textarea>
+                <textarea class="textarea" name="subtasksText" rows="3" placeholder="Configurar Firebase&#10;Criar tela inicial&#10;Publicar no GitHub Pages"></textarea>
               </div>`
            : ''
        }
@@ -564,19 +707,22 @@ export function openGoalModal(existing = null) {
   );
 }
 
-export function openManualLogModal() {
-  const today = store.state.selectedDate || getLocalDateKey();
+export function openManualLogModal(existing = null) {
+  const today = existing?.date || store.state.selectedDate || getLocalDateKey();
+  const startHM = existing ? timestampToInputHM(existing.startTime) : '09:00';
+  const endHM = existing ? timestampToInputHM(existing.endTime) : '10:00';
+
   openModal(
-    'Registro Manual de Tempo',
-    `<form id="form-manual-log">
+    existing ? 'Editar Registro de Tempo' : 'Registro Manual de Tempo',
+    `<form id="form-manual-log" data-edit-id="${escapeHtml(existing?.id || '')}">
        <div class="form-group">
          <label>Atividade</label>
-         <input class="input" name="title" required placeholder="O que você realizou?" />
+         <input class="input" name="title" required placeholder="O que você realizou?" value="${escapeHtml(existing?.title || '')}" />
        </div>
        <div class="input-row">
          <div class="form-group">
            <label>Categoria</label>
-           <select class="select" name="category">${categoryOptions('projetos')}</select>
+           <select class="select" name="category">${categoryOptions(existing?.category || 'projetos')}</select>
          </div>
          <div class="form-group">
            <label>Data</label>
@@ -586,20 +732,359 @@ export function openManualLogModal() {
        <div class="input-row">
          <div class="form-group">
            <label>Início</label>
-           <input class="input" type="time" name="startHM" value="09:00" required />
+           <input class="input" type="time" name="startHM" value="${escapeHtml(startHM)}" required />
          </div>
          <div class="form-group">
            <label>Fim</label>
-           <input class="input" type="time" name="endHM" value="10:00" required />
+           <input class="input" type="time" name="endHM" value="${escapeHtml(endHM)}" required />
          </div>
        </div>
-       <button class="btn btn-primary btn-full" type="submit">Salvar registro</button>
+       <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar alterações' : 'Salvar registro'}</button>
      </form>`
   );
 }
 
+/* Hybrid AI Assistant Modal */
+function renderAIPlanPreviewHtml(plan) {
+  const blocksList = plan.dayBlocks.length
+    ? `<div><strong>Blocos para ${escapeHtml(formatDateLabel(store.state.selectedDate))} (${plan.dayBlocks.length}):</strong>
+         <ul>${plan.dayBlocks
+           .map((b) => `<li>${escapeHtml(b.title)} <span class="muted">(${escapeHtml(b.category || 'outros')}, ${b.plannedMinutes || 30}m)</span></li>`)
+           .join('')}</ul>
+       </div>`
+    : '';
+
+  const routinesList = plan.routines.length
+    ? `<div><strong>Novas rotinas (${plan.routines.length}):</strong>
+         <ul>${plan.routines
+           .map((r) => `<li>${escapeHtml(r.name)} <span class="muted">(${(r.blocks || []).length} blocos)</span></li>`)
+           .join('')}</ul>
+       </div>`
+    : '';
+
+  const goalsList = plan.goals.length
+    ? `<div><strong>Novas metas & sprints (${plan.goals.length}):</strong>
+         <ul>${plan.goals
+           .map((g) => `<li>${escapeHtml(g.title)} <span class="muted">(${(g.subtasks || []).length} submetas)</span></li>`)
+           .join('')}</ul>
+       </div>`
+    : '';
+
+  return `
+    <div class="ai-preview">
+      <h4>Prévia do Plano</h4>
+      ${plan.summary ? `<p style="margin:0 0 10px">${escapeHtml(plan.summary)}</p>` : ''}
+      ${blocksList}
+      ${routinesList}
+      ${goalsList}
+      ${
+        plan.dayBlocks.length > 0
+          ? `<label style="display:flex;align-items:center;gap:8px;margin:10px 0;font-size:0.82rem;cursor:pointer">
+               <input type="checkbox" id="ai-replace-pending" ${plan.replaceTodayPending ? 'checked' : ''} />
+               <span>Substituir blocos pendentes atuais de ${escapeHtml(formatDateLabel(store.state.selectedDate))}</span>
+             </label>`
+          : ''
+      }
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button type="button" class="btn btn-primary btn-full" id="btn-apply-ai-plan">Aplicar no Dayflow</button>
+      </div>
+    </div>
+  `;
+}
+
+export function openAIModal(defaultTab = null) {
+  pendingAIPlan = null;
+  const hasKey = Boolean(getGeminiApiKey());
+  const initialTab = defaultTab || (hasKey ? 'direct' : 'bridge');
+
+  const modeSelectHtml = `
+    <div class="form-group">
+      <label>Objetivo</label>
+      <select class="select" id="ai-mode">
+        <option value="reorganize_day">Montar / reorganizar blocos do dia (${escapeHtml(formatDateLabel(store.state.selectedDate))})</option>
+        <option value="create_routine">Criar rotina flexível reutilizável</option>
+        <option value="break_goal">Quebrar meta de férias em sprints e submetas</option>
+        <option value="free">Pedido livre (blocos, rotinas e/ou metas)</option>
+      </select>
+    </div>
+  `;
+
+  openModal(
+    '✦ Assistente de Rotina com IA',
+    `
+      <div class="segmented-tabs">
+        <button type="button" class="segmented-tab ${initialTab === 'direct' ? 'active' : ''}" data-ai-tab="direct">Gemini Direto</button>
+        <button type="button" class="segmented-tab ${initialTab === 'bridge' ? 'active' : ''}" data-ai-tab="bridge">Prompt + JSON (Externa)</button>
+      </div>
+
+      ${modeSelectHtml}
+
+      <div class="form-group">
+        <label>O que você precisa organizar?</label>
+        <textarea class="textarea" id="ai-request-input" rows="3" placeholder="Ex: Acordei às 10h, quero treinar 1h, fazer 40m de inglês e avançar na minha meta principal de férias..."></textarea>
+      </div>
+
+      <!-- Direct Gemini Panel -->
+      <div id="ai-panel-direct" class="${initialTab === 'direct' ? '' : 'hidden'}">
+        ${
+          !hasKey
+            ? `<div class="alert alert-info">
+                 Configure sua chave gratuita do <strong>Google AI Studio</strong> (fica salva só no seu navegador, nunca vai para o GitHub):
+                 <div style="display:flex;gap:6px;margin-top:8px">
+                   <input class="input" type="password" id="ai-inline-key" placeholder="Cole sua Gemini API Key..." />
+                   <button type="button" class="btn btn-primary btn-sm" id="btn-save-inline-key">Salvar</button>
+                 </div>
+               </div>`
+            : `<p class="muted" style="font-size:0.78rem;margin:0 0 10px">Usando modelo <code>${escapeHtml(getGeminiModel())}</code> · <button type="button" class="link-btn" id="btn-ai-open-settings">Alterar nas configurações</button></p>`
+        }
+        <button type="button" class="btn btn-ai btn-full" id="btn-run-gemini" ${!hasKey ? 'disabled' : ''}>✦ Gerar plano com Gemini</button>
+      </div>
+
+      <!-- External AI Bridge Panel -->
+      <div id="ai-panel-bridge" class="${initialTab === 'bridge' ? '' : 'hidden'}">
+        <p class="muted" style="font-size:0.8rem;margin:0 0 8px">
+          1. Copie o prompt (já inclui suas metas, rotinas e blocos de hoje) e cole no ChatGPT, Gemini ou Claude.<br/>
+          2. Cole o JSON devolvido pela IA abaixo para pré-visualizar e importar.
+        </p>
+        <button type="button" class="btn btn-ghost btn-full btn-sm" id="btn-copy-ai-prompt" style="margin-bottom:12px">Copiar prompt pronto com meu contexto</button>
+
+        <div class="form-group">
+          <label>Colar JSON gerado pela IA</label>
+          <textarea class="textarea code-area" id="ai-json-input" rows="4" placeholder='{ "dayBlocks": [...], "routines": [...], "goals": [...] }'></textarea>
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-preview-ai-json">Pré-visualizar importação</button>
+      </div>
+
+      <div id="ai-error" class="alert alert-error hidden" style="margin-top:12px"></div>
+      <div id="ai-preview-slot"></div>
+    `
+  );
+
+  // Bind AI modal interactions
+  const showAIError = (msg) => {
+    const el = document.getElementById('ai-error');
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  };
+
+  const renderPreview = (plan) => {
+    pendingAIPlan = plan;
+    const slot = document.getElementById('ai-preview-slot');
+    if (!slot) return;
+    slot.innerHTML = renderAIPlanPreviewHtml(plan);
+    document.getElementById('btn-apply-ai-plan')?.addEventListener('click', async () => {
+      if (!pendingAIPlan) return;
+      const replace = Boolean(document.getElementById('ai-replace-pending')?.checked);
+      const summary = await store.applyAIPlan(pendingAIPlan, { replaceTodayPending: replace });
+      closeModal();
+      const parts = [];
+      if (summary.blocks) parts.push(`${summary.blocks} bloco(s)`);
+      if (summary.routines) parts.push(`${summary.routines} rotina(s)`);
+      if (summary.goals) parts.push(`${summary.goals} meta(s)`);
+      showToast(`Plano aplicado: ${parts.join(', ')}!`);
+    });
+  };
+
+  document.querySelectorAll('[data-ai-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const target = tabBtn.dataset.aiTab;
+      document.querySelectorAll('[data-ai-tab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+      document.getElementById('ai-panel-direct')?.classList.toggle('hidden', target !== 'direct');
+      document.getElementById('ai-panel-bridge')?.classList.toggle('hidden', target !== 'bridge');
+      showAIError('');
+    });
+  });
+
+  document.getElementById('btn-save-inline-key')?.addEventListener('click', () => {
+    const keyVal = document.getElementById('ai-inline-key')?.value || '';
+    if (!keyVal.trim()) {
+      showAIError('Cole uma chave válida da Gemini API.');
+      return;
+    }
+    setGeminiApiKey(keyVal);
+    showToast('Chave Gemini salva localmente!');
+    openAIModal('direct');
+  });
+
+  document.getElementById('btn-ai-open-settings')?.addEventListener('click', () => {
+    document.dispatchEvent(new CustomEvent('dayflow:open-settings'));
+  });
+
+  document.getElementById('btn-run-gemini')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const req = document.getElementById('ai-request-input')?.value || '';
+    const mode = document.getElementById('ai-mode')?.value || 'reorganize_day';
+    showAIError('');
+    btn.disabled = true;
+    const originalText = btn.textContent;
+    btn.textContent = 'Pensando com Gemini...';
+    try {
+      const plan = await generatePlanWithGemini(store.state, req, mode);
+      renderPreview(plan);
+    } catch (err) {
+      showAIError(err?.message || 'Falha ao consultar o Gemini.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
+  });
+
+  document.getElementById('btn-copy-ai-prompt')?.addEventListener('click', async () => {
+    const req = document.getElementById('ai-request-input')?.value || '';
+    const mode = document.getElementById('ai-mode')?.value || 'reorganize_day';
+    const prompt = buildExternalPrompt(store.state, req, mode);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      showToast('Prompt copiado! Cole na sua IA preferida.');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = prompt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast('Prompt copiado!');
+    }
+  });
+
+  document.getElementById('btn-preview-ai-json')?.addEventListener('click', () => {
+    const raw = document.getElementById('ai-json-input')?.value || '';
+    showAIError('');
+    try {
+      const plan = parseAIPlanResponse(raw);
+      renderPreview(plan);
+    } catch (err) {
+      showAIError(err?.message || 'JSON inválido.');
+    }
+  });
+}
+
+/* Settings, UID, Theme & Backup Modal */
+export function openSettingsModal(user, onSignOut) {
+  const currentTheme = getSavedTheme();
+  const currentKey = getGeminiApiKey();
+  const currentModel = getGeminiModel();
+  const uidStatus = isUidLocked() ? 'UID travado no app' : 'UID ainda não travado em firebase-config.js';
+
+  openModal(
+    'Configurações & Conta',
+    `
+      <div class="form-group">
+        <label>Conta conectada (${escapeHtml(uidStatus)})</label>
+        <div class="card" style="padding:10px 12px;background:var(--bg)">
+          <div style="font-weight:600;font-size:0.9rem">${escapeHtml(user?.displayName || user?.email || 'Usuário')}</div>
+          <div class="muted" style="font-size:0.78rem;margin:4px 0 8px;word-break:break-all">UID: <code>${escapeHtml(user?.uid || '')}</code></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-uid">Copiar UID</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="btn-modal-logout">Sair da conta</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Aparência</label>
+        <div class="segmented-tabs" style="grid-template-columns:repeat(3,1fr)">
+          <button type="button" class="segmented-tab ${currentTheme === 'auto' ? 'active' : ''}" data-theme-opt="auto">Auto</button>
+          <button type="button" class="segmented-tab ${currentTheme === 'light' ? 'active' : ''}" data-theme-opt="light">Claro</button>
+          <button type="button" class="segmented-tab ${currentTheme === 'dark' ? 'active' : ''}" data-theme-opt="dark">Escuro</button>
+        </div>
+      </div>
+
+      <form id="form-gemini-settings" class="form-group" style="border-top:1px solid var(--border);padding-top:12px">
+        <label>IA — Gemini API Key (salva apenas neste navegador)</label>
+        <input class="input" type="password" name="geminiKey" value="${escapeHtml(currentKey)}" placeholder="Cole sua chave do Google AI Studio (aistudio.google.com)" style="margin-bottom:8px" />
+        <label>Modelo Gemini</label>
+        <select class="select" name="geminiModel" style="margin-bottom:8px">
+          <option value="gemini-2.5-flash" ${currentModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Recomendado / Rápido)</option>
+          <option value="gemini-2.5-flash-lite" ${currentModel === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite (Econômico)</option>
+          <option value="gemini-2.5-pro" ${currentModel === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro (Mais avançado)</option>
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Salvar config de IA</button>
+      </form>
+
+      <div style="border-top:1px solid var(--border);padding-top:12px">
+        <label style="display:block;font-size:0.8rem;font-weight:500;color:var(--text-muted);margin-bottom:8px">Backup de Dados (JSON)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-export-backup">Exportar backup</button>
+          <label class="btn btn-ghost btn-sm" style="margin:0;cursor:pointer">
+            Importar backup
+            <input type="file" id="input-import-backup" accept="application/json,.json" style="display:none" />
+          </label>
+        </div>
+      </div>
+    `
+  );
+
+  document.getElementById('btn-copy-uid')?.addEventListener('click', async () => {
+    if (!user?.uid) return;
+    try {
+      await navigator.clipboard.writeText(user.uid);
+      showToast('UID copiado!');
+    } catch {
+      showToast(user.uid);
+    }
+  });
+
+  document.getElementById('btn-modal-logout')?.addEventListener('click', () => {
+    closeModal();
+    onSignOut();
+  });
+
+  document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.themeOpt;
+      applyTheme(t);
+      document.querySelectorAll('[data-theme-opt]').forEach((b) => b.classList.toggle('active', b === btn));
+      showToast(`Tema alterado para ${t === 'auto' ? 'Automático' : t === 'dark' ? 'Escuro' : 'Claro'}.`);
+    });
+  });
+
+  document.getElementById('form-gemini-settings')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    setGeminiApiKey(fd.get('geminiKey'));
+    setGeminiModel(fd.get('geminiModel'));
+    showToast('Configurações de IA salvas localmente!');
+  });
+
+  document.getElementById('btn-export-backup')?.addEventListener('click', () => {
+    const data = store.exportBackup();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dayflow-backup-${getLocalDateKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Backup exportado!');
+  });
+
+  document.getElementById('input-import-backup')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const counts = await store.importBackup(parsed);
+      closeModal();
+      showToast(`Backup importado (${counts.blocks} blocos, ${counts.routines} rotinas, ${counts.goals} metas).`);
+    } catch (err) {
+      showToast(err?.message || 'Erro ao importar backup.', { isError: true });
+    }
+  });
+}
+
 export function setExpandedBlockId(id) {
   expandedBlockId = expandedBlockId === id ? null : id;
+}
+
+export function setExpandedTodayGoalId(id) {
+  expandedTodayGoalId = expandedTodayGoalId === id ? null : id;
 }
 
 export function setInsightsRange(range) {

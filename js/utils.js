@@ -72,6 +72,14 @@ export function formatTimeHM(timestampMs) {
   });
 }
 
+export function timestampToInputHM(timestampMs) {
+  if (!timestampMs) return '09:00';
+  const d = new Date(timestampMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 export function generateId(prefix = 'id') {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;

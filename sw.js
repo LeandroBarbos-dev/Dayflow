@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dayflow-shell-v1';
+const CACHE_NAME = 'dayflow-shell-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   './js/ui.js',
   './js/store.js',
   './js/utils.js',
+  './js/ai-service.js',
   './js/firebase-service.js',
   './js/firebase-config.js',
   './assets/icon.svg',
@@ -36,25 +37,21 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Deixa chamadas do Firebase / Google Auth / fontes externas passarem direto pela rede
+  // Deixa chamadas externas (Firebase, Google Auth, Gemini API, fontes) irem direto pela rede
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Stale-while-revalidate para os arquivos estáticos do app
+  // Network-first para garantir atualizações imediatas online, com fallback instantâneo no cache offline
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request))
   );
 });

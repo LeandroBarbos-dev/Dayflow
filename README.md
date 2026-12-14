@@ -18,6 +18,7 @@ Dayflow/
 │   └── styles.css               # UI minimalista, mobile-first + painel desktop
 └── js/
     ├── app.js                   # Inicialização, eventos e Service Worker
+    ├── ai-service.js            # IA Híbrida (Gemini API local + Ponte Prompt/JSON)
     ├── firebase-config.js       # Suas chaves Firebase + ALLOWED_UID
     ├── firebase-config.example.js
     ├── firebase-service.js      # Auth Google + Firestore com cache offline local

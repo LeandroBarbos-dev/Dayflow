@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   onSnapshot,
@@ -9,7 +10,13 @@ import {
   limit
 } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
-import { getLocalDateKey, generateId } from './utils.js';
+import { getLocalDateKey, shiftDateKey, generateId, CATEGORIES } from './utils.js';
+
+const VALID_CATEGORIES = new Set(CATEGORIES.map((c) => c.id));
+function sanitizeCategory(cat) {
+  const normalized = String(cat || 'outros').toLowerCase().trim();
+  return VALID_CATEGORIES.has(normalized) ? normalized : 'outros';
+}
 
 class DayflowStore {
   constructor() {
@@ -68,7 +75,7 @@ class DayflowStore {
     const logsQuery = query(
       collection(db, 'users', uid, 'timeLogs'),
       orderBy('startTime', 'desc'),
-      limit(200)
+      limit(250)
     );
     this.unsubscribes.push(
       onSnapshot(logsQuery, (snap) => {
@@ -145,6 +152,18 @@ class DayflowStore {
     this.subscribeDay(dateKey);
   }
 
+  async getDayBlocks(dateKey) {
+    const db = getDb();
+    if (!db || !this.uid) return [];
+    if (dateKey === this.state.selectedDate) {
+      return [...this.state.dayBlocks];
+    }
+    const snap = await getDoc(doc(db, 'users', this.uid, 'days', dateKey));
+    const blocks = snap.exists() && Array.isArray(snap.data()?.blocks) ? [...snap.data().blocks] : [];
+    blocks.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return blocks;
+  }
+
   async saveDayBlocks(blocks, dateKey = this.state.selectedDate) {
     const db = getDb();
     if (!db || !this.uid) return;
@@ -161,26 +180,28 @@ class DayflowStore {
     );
   }
 
-  async addBlock({ title, category = 'projetos', plannedMinutes = 30, goalId = '', notes = '' }) {
+  async addBlock({ title, category = 'projetos', plannedMinutes = 30, goalId = '', notes = '' }, dateKey = this.state.selectedDate) {
+    const current = await this.getDayBlocks(dateKey);
     const newBlock = {
       id: generateId('blk'),
       title: title.trim(),
-      category,
+      category: sanitizeCategory(category),
       plannedMinutes: Number(plannedMinutes) || 0,
       status: 'pending',
-      order: this.state.dayBlocks.length,
+      order: current.length,
       goalId: goalId || '',
-      notes: notes.trim()
+      notes: (notes || '').trim()
     };
-    await this.saveDayBlocks([...this.state.dayBlocks, newBlock]);
+    await this.saveDayBlocks([...current, newBlock], dateKey);
     return newBlock;
   }
 
-  async updateBlock(blockId, patch) {
-    const updated = this.state.dayBlocks.map((b) =>
+  async updateBlock(blockId, patch, dateKey = this.state.selectedDate) {
+    const current = await this.getDayBlocks(dateKey);
+    const updated = current.map((b) =>
       b.id === blockId ? { ...b, ...patch } : b
     );
-    await this.saveDayBlocks(updated);
+    await this.saveDayBlocks(updated, dateKey);
   }
 
   async deleteBlock(blockId) {
@@ -202,6 +223,52 @@ class DayflowStore {
     await this.saveDayBlocks(list);
   }
 
+  async moveBlockToDate(blockId, targetDateKey) {
+    const block = this.state.dayBlocks.find((b) => b.id === blockId);
+    if (!block) return false;
+
+    if (this.state.activeSession?.blockId === blockId) {
+      await this.stopActiveSession({ markDone: false });
+    }
+
+    const targetBlocks = await this.getDayBlocks(targetDateKey);
+    const movedBlock = {
+      ...block,
+      status: 'pending',
+      order: targetBlocks.length
+    };
+    await this.saveDayBlocks([...targetBlocks, movedBlock], targetDateKey);
+    await this.saveDayBlocks(this.state.dayBlocks.filter((b) => b.id !== blockId), this.state.selectedDate);
+    return true;
+  }
+
+  async pullPendingFromYesterday() {
+    const yesterdayKey = shiftDateKey(this.state.selectedDate, -1);
+    const yesterdayBlocks = await this.getDayBlocks(yesterdayKey);
+    const pendingYesterday = yesterdayBlocks.filter((b) => b.status !== 'done');
+    if (pendingYesterday.length === 0) return 0;
+
+    const existingTitles = new Set(
+      this.state.dayBlocks.map((b) => b.title.trim().toLowerCase())
+    );
+    const toAdd = pendingYesterday
+      .filter((b) => !existingTitles.has(b.title.trim().toLowerCase()))
+      .map((b) => ({
+        id: generateId('blk'),
+        title: b.title,
+        category: sanitizeCategory(b.category),
+        plannedMinutes: Number(b.plannedMinutes) || 0,
+        status: 'pending',
+        order: 0,
+        goalId: b.goalId || '',
+        notes: b.notes || ''
+      }));
+
+    if (toAdd.length === 0) return 0;
+    await this.saveDayBlocks([...this.state.dayBlocks, ...toAdd], this.state.selectedDate);
+    return toAdd.length;
+  }
+
   async toggleBlockDone(blockId) {
     const block = this.state.dayBlocks.find((b) => b.id === blockId);
     if (!block) return;
@@ -213,7 +280,6 @@ class DayflowStore {
     const db = getDb();
     if (!db || !this.uid) return;
 
-    // If another session is already running, pause & log it first
     if (this.state.activeSession) {
       await this.stopActiveSession({ markDone: false });
     }
@@ -247,13 +313,14 @@ class DayflowStore {
     const endTime = Date.now();
     const durationSeconds = Math.max(1, Math.round((endTime - session.startTime) / 1000));
     const logId = generateId('log');
+    const sessionDate = session.date || getLocalDateKey();
 
     await setDoc(doc(db, 'users', this.uid, 'timeLogs', logId), {
       id: logId,
-      date: session.date || getLocalDateKey(),
+      date: sessionDate,
       blockId: session.blockId || '',
       title: session.title,
-      category: session.category || 'outros',
+      category: sanitizeCategory(session.category),
       startTime: session.startTime,
       endTime,
       durationSeconds,
@@ -262,11 +329,13 @@ class DayflowStore {
 
     await this.clearActiveSession();
 
-    // Update block status if we are viewing that day
-    if (session.blockId && session.date === this.state.selectedDate) {
-      await this.updateBlock(session.blockId, {
-        status: markDone ? 'done' : 'pending'
-      });
+    // Update block status even if the user is currently viewing a different date!
+    if (session.blockId) {
+      await this.updateBlock(
+        session.blockId,
+        { status: markDone ? 'done' : 'pending' },
+        sessionDate
+      );
     }
   }
 
@@ -280,12 +349,35 @@ class DayflowStore {
       date,
       blockId: '',
       title: title.trim(),
-      category,
+      category: sanitizeCategory(category),
       startTime,
       endTime,
       durationSeconds,
       createdAt: Date.now()
     });
+  }
+
+  async updateTimeLog(logId, { date, title, category, startTime, endTime }) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const existing = this.state.timeLogs.find((l) => l.id === logId);
+    const durationSeconds = Math.max(60, Math.round((endTime - startTime) / 1000));
+    await setDoc(
+      doc(db, 'users', this.uid, 'timeLogs', logId),
+      {
+        id: logId,
+        blockId: existing?.blockId || '',
+        createdAt: existing?.createdAt || Date.now(),
+        date,
+        title: title.trim(),
+        category: sanitizeCategory(category),
+        startTime,
+        endTime,
+        durationSeconds,
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
   }
 
   async deleteTimeLog(logId) {
@@ -296,12 +388,12 @@ class DayflowStore {
 
   async applyRoutineToDay(routineId) {
     const routine = this.state.routines.find((r) => r.id === routineId);
-    if (!routine || !Array.isArray(routine.blocks)) return;
+    if (!routine || !Array.isArray(routine.blocks)) return 0;
     const startOrder = this.state.dayBlocks.length;
     const newBlocks = routine.blocks.map((b, idx) => ({
       id: generateId('blk'),
       title: b.title,
-      category: b.category || 'outros',
+      category: sanitizeCategory(b.category),
       plannedMinutes: Number(b.plannedMinutes) || 30,
       status: 'pending',
       order: startOrder + idx,
@@ -309,6 +401,7 @@ class DayflowStore {
       notes: ''
     }));
     await this.saveDayBlocks([...this.state.dayBlocks, ...newBlocks]);
+    return newBlocks.length;
   }
 
   async saveRoutine(routine) {
@@ -319,7 +412,11 @@ class DayflowStore {
       id,
       name: routine.name.trim(),
       description: (routine.description || '').trim(),
-      blocks: routine.blocks || [],
+      blocks: (routine.blocks || []).map((b) => ({
+        title: String(b.title || '').trim(),
+        category: sanitizeCategory(b.category),
+        plannedMinutes: Number(b.plannedMinutes) || 30
+      })).filter((b) => b.title),
       updatedAt: Date.now()
     });
   }
@@ -337,10 +434,14 @@ class DayflowStore {
     await setDoc(doc(db, 'users', this.uid, 'goals', id), {
       id,
       title: goal.title.trim(),
-      category: goal.category || 'projetos',
+      category: sanitizeCategory(goal.category),
       sprint: (goal.sprint || '').trim(),
       targetDate: goal.targetDate || '',
-      subtasks: goal.subtasks || [],
+      subtasks: (goal.subtasks || []).map((st) => ({
+        id: st.id || generateId('sub'),
+        title: String(st.title || '').trim(),
+        done: Boolean(st.done)
+      })).filter((st) => st.title),
       createdAt: goal.createdAt || Date.now(),
       updatedAt: Date.now()
     });
@@ -376,6 +477,138 @@ class DayflowStore {
     if (!goal) return;
     const subtasks = (goal.subtasks || []).filter((st) => st.id !== subtaskId);
     await this.saveGoal({ ...goal, subtasks });
+  }
+
+  /**
+   * Applies a structured AI plan (from Gemini direct or external AI JSON import).
+   * Supports: dayBlocks (append or replace), routines (create), goals (create).
+   */
+  async applyAIPlan(plan, { replaceTodayPending = false } = {}) {
+    const summary = { blocks: 0, routines: 0, goals: 0 };
+
+    if (Array.isArray(plan.dayBlocks) && plan.dayBlocks.length > 0) {
+      const baseBlocks = replaceTodayPending
+        ? this.state.dayBlocks.filter((b) => b.status === 'done' || b.status === 'active')
+        : [...this.state.dayBlocks];
+
+      const mapped = plan.dayBlocks
+        .filter((b) => b && String(b.title || '').trim())
+        .map((b, idx) => ({
+          id: generateId('blk'),
+          title: String(b.title).trim(),
+          category: sanitizeCategory(b.category),
+          plannedMinutes: Number(b.plannedMinutes) || 30,
+          status: 'pending',
+          order: baseBlocks.length + idx,
+          goalId: b.goalId || '',
+          notes: String(b.notes || '').trim()
+        }));
+
+      if (mapped.length > 0) {
+        await this.saveDayBlocks([...baseBlocks, ...mapped], this.state.selectedDate);
+        summary.blocks = mapped.length;
+      }
+    }
+
+    if (Array.isArray(plan.routines) && plan.routines.length > 0) {
+      for (const r of plan.routines) {
+        if (!r || !String(r.name || '').trim()) continue;
+        await this.saveRoutine({
+          name: r.name,
+          description: r.description || '',
+          blocks: Array.isArray(r.blocks) ? r.blocks : []
+        });
+        summary.routines += 1;
+      }
+    }
+
+    if (Array.isArray(plan.goals) && plan.goals.length > 0) {
+      for (const g of plan.goals) {
+        if (!g || !String(g.title || '').trim()) continue;
+        const subtasks = Array.isArray(g.subtasks)
+          ? g.subtasks.map((st) =>
+              typeof st === 'string'
+                ? { id: generateId('sub'), title: st, done: false }
+                : { id: generateId('sub'), title: String(st?.title || ''), done: Boolean(st?.done) }
+            )
+          : [];
+        await this.saveGoal({
+          title: g.title,
+          category: g.category || 'projetos',
+          sprint: g.sprint || '',
+          targetDate: g.targetDate || '',
+          subtasks
+        });
+        summary.goals += 1;
+      }
+    }
+
+    return summary;
+  }
+
+  /**
+   * Builds a portable JSON backup of current state.
+   */
+  exportBackup() {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      selectedDate: this.state.selectedDate,
+      dayBlocks: this.state.dayBlocks,
+      routines: this.state.routines,
+      goals: this.state.goals,
+      timeLogs: this.state.timeLogs
+    };
+  }
+
+  async importBackup(data) {
+    if (!data || typeof data !== 'object') {
+      throw new Error('Arquivo de backup inválido.');
+    }
+    const counts = { blocks: 0, routines: 0, goals: 0, logs: 0 };
+
+    if (Array.isArray(data.dayBlocks) && data.dayBlocks.length > 0) {
+      const targetDate = data.selectedDate || this.state.selectedDate;
+      await this.saveDayBlocks(data.dayBlocks, targetDate);
+      counts.blocks = data.dayBlocks.length;
+    }
+
+    if (Array.isArray(data.routines)) {
+      for (const r of data.routines) {
+        if (r?.name) {
+          await this.saveRoutine(r);
+          counts.routines += 1;
+        }
+      }
+    }
+
+    if (Array.isArray(data.goals)) {
+      for (const g of data.goals) {
+        if (g?.title) {
+          await this.saveGoal(g);
+          counts.goals += 1;
+        }
+      }
+    }
+
+    if (Array.isArray(data.timeLogs)) {
+      const db = getDb();
+      if (db && this.uid) {
+        for (const l of data.timeLogs) {
+          if (l?.title && l?.startTime && l?.endTime) {
+            const id = l.id || generateId('log');
+            await setDoc(doc(db, 'users', this.uid, 'timeLogs', id), {
+              ...l,
+              id,
+              category: sanitizeCategory(l.category)
+            });
+            counts.logs += 1;
+          }
+        }
+      }
+    }
+
+    return counts;
   }
 }
 
