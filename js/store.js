@@ -10,12 +10,10 @@ import {
   limit
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
-import { getLocalDateKey, shiftDateKey, generateId, CATEGORIES, matchesRecurrence } from './utils.js';
+import { getLocalDateKey, shiftDateKey, generateId, normalizeCategoryId, matchesRecurrence } from './utils.js';
 
-const VALID_CATEGORIES = new Set(CATEGORIES.map((c) => c.id));
 function sanitizeCategory(cat) {
-  const normalized = String(cat || 'outros').toLowerCase().trim();
-  return VALID_CATEGORIES.has(normalized) ? normalized : 'outros';
+  return normalizeCategoryId(cat);
 }
 
 class DayflowStore {
@@ -748,7 +746,7 @@ class DayflowStore {
     return this.addBlock(
       {
         title: workout.name,
-        category: 'treino',
+        category: 'saude',
         plannedMinutes: workout.estimatedMinutes || 45,
         workoutId: workout.id,
         notes: workout.notes || ''

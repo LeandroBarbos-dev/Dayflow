@@ -1,15 +1,28 @@
 export const CATEGORIES = [
-  { id: 'treino', label: 'Treino', color: '#10b981', bg: '#ecfdf5' },
-  { id: 'ingles', label: 'Inglês', color: '#3b82f6', bg: '#eff6ff' },
-  { id: 'projetos', label: 'Projetos', color: '#6366f1', bg: '#eef2ff' },
-  { id: 'casa', label: 'Casa', color: '#f59e0b', bg: '#fffbeb' },
-  { id: 'lazer', label: 'Lazer', color: '#ec4899', bg: '#fdf2f8' },
+  { id: 'trabalho', label: 'Trabalho', color: '#3b82f6', bg: '#eff6ff' },
   { id: 'estudos', label: 'Estudos', color: '#8b5cf6', bg: '#f5f3ff' },
+  { id: 'projetos', label: 'Projetos', color: '#6366f1', bg: '#eef2ff' },
+  { id: 'saude', label: 'Saúde', color: '#10b981', bg: '#ecfdf5' },
+  { id: 'pessoal', label: 'Pessoal', color: '#f59e0b', bg: '#fffbeb' },
+  { id: 'lazer', label: 'Lazer', color: '#ec4899', bg: '#fdf2f8' },
   { id: 'outros', label: 'Outros', color: '#64748b', bg: '#f8fafc' }
 ];
 
+const LEGACY_CATEGORY_MAP = {
+  treino: 'saude',
+  ingles: 'estudos',
+  casa: 'pessoal'
+};
+
+export function normalizeCategoryId(categoryId) {
+  const key = String(categoryId || 'outros').toLowerCase().trim();
+  const mapped = LEGACY_CATEGORY_MAP[key] || key;
+  return CATEGORIES.some((c) => c.id === mapped) ? mapped : 'outros';
+}
+
 export function getCategoryMeta(categoryId) {
-  return CATEGORIES.find((c) => c.id === categoryId) || CATEGORIES[CATEGORIES.length - 1];
+  const id = normalizeCategoryId(categoryId);
+  return CATEGORIES.find((c) => c.id === id) || CATEGORIES[CATEGORIES.length - 1];
 }
 
 export function getLocalDateKey(date = new Date()) {

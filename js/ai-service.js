@@ -112,7 +112,7 @@ Responda APENAS com um JSON válido (sem texto extra fora do JSON), seguindo exa
       "name": "Nome da rotina",
       "description": "Quando usar",
       "blocks": [
-        { "title": "Nome do bloco", "category": "treino", "plannedMinutes": 60 }
+        { "title": "Nome do bloco", "category": "saude", "plannedMinutes": 60 }
       ]
     }
   ],
