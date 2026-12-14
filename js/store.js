@@ -10,7 +10,7 @@ import {
   limit
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
-import { getLocalDateKey, shiftDateKey, generateId, CATEGORIES } from './utils.js';
+import { getLocalDateKey, shiftDateKey, generateId, CATEGORIES, matchesRecurrence } from './utils.js';
 
 const VALID_CATEGORIES = new Set(CATEGORIES.map((c) => c.id));
 function sanitizeCategory(cat) {
@@ -27,6 +27,7 @@ class DayflowStore {
       activeSession: null,
       timeLogs: [],
       routines: [],
+      recurringBlocks: [],
       goals: [],
       fromCache: false,
       online: typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -96,6 +97,18 @@ class DayflowStore {
       })
     );
 
+    // Recurring blocks
+    const recurringQuery = query(
+      collection(db, 'users', uid, 'recurringBlocks'),
+      orderBy('title', 'asc')
+    );
+    this.unsubscribes.push(
+      onSnapshot(recurringQuery, (snap) => {
+        this.state.recurringBlocks = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+
     // Goals & Sprints
     const goalsQuery = query(
       collection(db, 'users', uid, 'goals'),
@@ -144,6 +157,7 @@ class DayflowStore {
     this.state.activeSession = null;
     this.state.timeLogs = [];
     this.state.routines = [];
+    this.state.recurringBlocks = [];
     this.state.goals = [];
     this.emit();
   }
@@ -180,8 +194,33 @@ class DayflowStore {
     );
   }
 
-  async addBlock({ title, category = 'projetos', plannedMinutes = 30, goalId = '', notes = '' }, dateKey = this.state.selectedDate) {
+  async addBlock(
+    {
+      title,
+      category = 'projetos',
+      plannedMinutes = 30,
+      goalId = '',
+      notes = '',
+      aiFootnote = '',
+      recurringId = '',
+      recurrence = null
+    },
+    dateKey = this.state.selectedDate
+  ) {
     const current = await this.getDayBlocks(dateKey);
+    let savedRecurringId = recurringId || '';
+
+    if (recurrence && recurrence.type && recurrence.type !== 'none' && !savedRecurringId) {
+      const saved = await this.saveRecurringBlock({
+        title,
+        category,
+        plannedMinutes,
+        notes,
+        recurrence
+      });
+      savedRecurringId = saved?.id || '';
+    }
+
     const newBlock = {
       id: generateId('blk'),
       title: title.trim(),
@@ -190,7 +229,9 @@ class DayflowStore {
       status: 'pending',
       order: current.length,
       goalId: goalId || '',
-      notes: (notes || '').trim()
+      notes: (notes || '').trim(),
+      aiFootnote: (aiFootnote || '').trim(),
+      recurringId: savedRecurringId
     };
     await this.saveDayBlocks([...current, newBlock], dateKey);
     return newBlock;
@@ -248,7 +289,7 @@ class DayflowStore {
     await this.saveDayBlocks(list);
   }
 
-  async moveBlockToDate(blockId, targetDateKey) {
+  async postponeBlockToTomorrow(blockId) {
     const block = this.state.dayBlocks.find((b) => b.id === blockId);
     if (!block) return false;
 
@@ -256,21 +297,32 @@ class DayflowStore {
       await this.stopActiveSession({ markDone: false });
     }
 
-    const targetBlocks = await this.getDayBlocks(targetDateKey);
-    const movedBlock = {
-      ...block,
-      status: 'pending',
-      order: targetBlocks.length
-    };
-    await this.saveDayBlocks([...targetBlocks, movedBlock], targetDateKey);
-    await this.saveDayBlocks(this.state.dayBlocks.filter((b) => b.id !== blockId), this.state.selectedDate);
+    const tomorrowKey = shiftDateKey(this.state.selectedDate, 1);
+    const targetBlocks = await this.getDayBlocks(tomorrowKey);
+    const alreadyExists = targetBlocks.some(
+      (b) => b.title.trim().toLowerCase() === block.title.trim().toLowerCase()
+    );
+
+    if (!alreadyExists) {
+      const nextCopy = {
+        ...block,
+        id: generateId('blk'),
+        status: 'pending',
+        order: targetBlocks.length
+      };
+      await this.saveDayBlocks([...targetBlocks, nextCopy], tomorrowKey);
+    }
+
+    await this.updateBlock(blockId, { status: 'postponed' }, this.state.selectedDate);
     return true;
   }
 
   async pullPendingFromYesterday() {
     const yesterdayKey = shiftDateKey(this.state.selectedDate, -1);
     const yesterdayBlocks = await this.getDayBlocks(yesterdayKey);
-    const pendingYesterday = yesterdayBlocks.filter((b) => b.status !== 'done');
+    const pendingYesterday = yesterdayBlocks.filter(
+      (b) => b.status === 'pending' || b.status === 'postponed'
+    );
     if (pendingYesterday.length === 0) return 0;
 
     const existingTitles = new Set(
@@ -286,7 +338,9 @@ class DayflowStore {
         status: 'pending',
         order: 0,
         goalId: b.goalId || '',
-        notes: b.notes || ''
+        notes: b.notes || '',
+        aiFootnote: b.aiFootnote || '',
+        recurringId: b.recurringId || ''
       }));
 
     if (toAdd.length === 0) return 0;
@@ -294,11 +348,24 @@ class DayflowStore {
     return toAdd.length;
   }
 
+  async setBlockStatus(blockId, status) {
+    const allowed = new Set(['pending', 'done', 'postponed', 'cancelled']);
+    if (!allowed.has(status)) return;
+    if (this.state.activeSession?.blockId === blockId) {
+      if (status === 'cancelled') {
+        await this.clearActiveSession();
+      } else {
+        await this.stopActiveSession({ markDone: status === 'done' });
+      }
+    }
+    await this.updateBlock(blockId, { status });
+  }
+
   async toggleBlockDone(blockId) {
     const block = this.state.dayBlocks.find((b) => b.id === blockId);
     if (!block) return;
     const nextStatus = block.status === 'done' ? 'pending' : 'done';
-    await this.updateBlock(blockId, { status: nextStatus });
+    await this.setBlockStatus(blockId, nextStatus);
   }
 
   async startBlockSession(blockId) {
@@ -452,6 +519,65 @@ class DayflowStore {
     await deleteDoc(doc(db, 'users', this.uid, 'routines', routineId));
   }
 
+  async saveRecurringBlock(item) {
+    const db = getDb();
+    if (!db || !this.uid) return null;
+    const id = item.id || generateId('rec');
+    const payload = {
+      id,
+      title: String(item.title || '').trim(),
+      category: sanitizeCategory(item.category),
+      plannedMinutes: Number(item.plannedMinutes) || 30,
+      notes: String(item.notes || '').trim(),
+      recurrence: {
+        type: item.recurrence?.type || 'daily',
+        days: Array.isArray(item.recurrence?.days) ? item.recurrence.days.map(Number) : []
+      },
+      updatedAt: Date.now()
+    };
+    await setDoc(doc(db, 'users', this.uid, 'recurringBlocks', id), payload);
+    return payload;
+  }
+
+  async deleteRecurringBlock(recurringId) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await deleteDoc(doc(db, 'users', this.uid, 'recurringBlocks', recurringId));
+  }
+
+  getDueRecurringBlocks(dateKey = this.state.selectedDate) {
+    const existingIds = new Set(this.state.dayBlocks.map((b) => b.recurringId).filter(Boolean));
+    const existingTitles = new Set(
+      this.state.dayBlocks.map((b) => b.title.trim().toLowerCase())
+    );
+    return this.state.recurringBlocks.filter(
+      (r) =>
+        matchesRecurrence(r.recurrence, dateKey) &&
+        !existingIds.has(r.id) &&
+        !existingTitles.has(r.title.trim().toLowerCase())
+    );
+  }
+
+  async applyDueRecurringBlocks(dateKey = this.state.selectedDate) {
+    const due = this.getDueRecurringBlocks(dateKey);
+    if (due.length === 0) return 0;
+    const startOrder = this.state.dayBlocks.length;
+    const toAdd = due.map((r, idx) => ({
+      id: generateId('blk'),
+      title: r.title,
+      category: sanitizeCategory(r.category),
+      plannedMinutes: Number(r.plannedMinutes) || 30,
+      status: 'pending',
+      order: startOrder + idx,
+      goalId: '',
+      notes: r.notes || '',
+      aiFootnote: '',
+      recurringId: r.id
+    }));
+    await this.saveDayBlocks([...this.state.dayBlocks, ...toAdd], dateKey);
+    return toAdd.length;
+  }
+
   async saveGoal(goal) {
     const db = getDb();
     if (!db || !this.uid) return;
@@ -462,6 +588,14 @@ class DayflowStore {
       category: sanitizeCategory(goal.category),
       sprint: (goal.sprint || '').trim(),
       targetDate: goal.targetDate || '',
+      notes: (goal.notes || '').trim(),
+      aiFootnote: (goal.aiFootnote || '').trim(),
+      recurrence: goal.recurrence && goal.recurrence.type && goal.recurrence.type !== 'none'
+        ? {
+            type: goal.recurrence.type,
+            days: Array.isArray(goal.recurrence.days) ? goal.recurrence.days.map(Number) : []
+          }
+        : { type: 'none', days: [] },
       subtasks: (goal.subtasks || []).map((st) => ({
         id: st.id || generateId('sub'),
         title: String(st.title || '').trim(),
@@ -576,11 +710,12 @@ class DayflowStore {
    */
   exportBackup() {
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       selectedDate: this.state.selectedDate,
       dayBlocks: this.state.dayBlocks,
       routines: this.state.routines,
+      recurringBlocks: this.state.recurringBlocks,
       goals: this.state.goals,
       timeLogs: this.state.timeLogs
     };

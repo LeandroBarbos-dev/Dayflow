@@ -238,3 +238,55 @@ export async function generatePlanWithGemini(state, userRequest, mode = 'reorgan
   const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
   return parseAIPlanResponse(rawText);
 }
+
+/**
+ * Generates an optional, on-demand short 1-line footnote (max ~10 words)
+ * to quickly differentiate a block or goal with notes from similar items.
+ * Never called automatically — strictly user-triggered.
+ */
+export async function generateShortFootnote({ title, notes, siblings = [] }) {
+  const cleanNotes = String(notes || '').trim();
+  if (!cleanNotes) {
+    throw new Error('Adicione uma nota curta antes de gerar a nota de rodapé.');
+  }
+
+  const siblingContext = siblings.length
+    ? `\nOutros itens parecidos na lista (para ajudar a diferenciar): ${siblings.slice(0, 6).join(', ')}.`
+    : '';
+
+  const prompt = `Gere uma nota de rodapé curtíssima (máximo 10 palavras, sem aspas, sem ponto final, em português) que resuma o ponto-chave diferenciador deste item para identificação rápida:
+Título: ${title}
+Nota: ${cleanNotes}${siblingContext}
+
+Responda APENAS com o resumo curto.`;
+
+  const customApiKey = getGeminiApiKey();
+  const modelName = getGeminiModel();
+
+  if (!customApiKey) {
+    const model = getFirebaseAIModel(modelName, { temperature: 0.2, maxOutputTokens: 48 });
+    const result = await model.generateContent(prompt);
+    return String(result?.response?.text?.() || '').trim().replace(/^["']|["']$/g, '').slice(0, 90);
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    modelName
+  )}:generateContent?key=${encodeURIComponent(customApiKey)}`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 48 }
+    })
+  });
+
+  if (!res.ok) {
+    throw new Error(`Erro ${res.status} ao gerar nota de rodapé.`);
+  }
+
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  return String(text).trim().replace(/^["']|["']$/g, '').slice(0, 90);
+}

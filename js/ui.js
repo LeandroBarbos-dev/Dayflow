@@ -1,12 +1,15 @@
 import { store } from './store.js';
 import {
   CATEGORIES,
+  WEEKDAYS,
   getCategoryMeta,
+  getStatusMeta,
   formatDateLabel,
   formatDurationCompact,
   formatTimerClock,
   formatTimeHM,
   timestampToInputHM,
+  formatRecurrenceLabel,
   getLocalDateKey,
   escapeHtml,
   generateId
@@ -26,9 +29,14 @@ import { renderProgressRing, renderCategoryDonut, renderWeeklyBarChart } from '.
 let currentView = 'today';
 let expandedBlockId = null;
 let inlineEditBlockId = null;
-let expandedTodayGoalId = null;
 let insightsRange = '7d'; // 'today' | '7d' | 'all'
 let pendingAIPlan = null;
+const searchQueries = {
+  today: '',
+  routines: '',
+  goals: '',
+  insights: ''
+};
 
 /* Theme */
 const THEME_KEY = 'dayflow_theme';
@@ -82,6 +90,43 @@ export function getCurrentView() {
   return currentView;
 }
 
+export function setSearchQuery(view, value) {
+  searchQueries[view] = String(value || '');
+}
+
+export function getSearchQuery(view = currentView) {
+  return searchQueries[view] || '';
+}
+
+function matchesQuery(query, ...fields) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  const haystack = fields
+    .flat()
+    .filter((v) => v !== null && v !== undefined)
+    .map((v) => String(v).toLowerCase())
+    .join(' ');
+  return q.split(/\s+/).every((token) => haystack.includes(token));
+}
+
+function renderSearchBar(view, placeholder) {
+  const val = searchQueries[view] || '';
+  return `
+    <div class="search-bar">
+      <span class="search-icon" aria-hidden="true">⌕</span>
+      <input
+        class="search-input"
+        type="search"
+        data-search-view="${escapeHtml(view)}"
+        value="${escapeHtml(val)}"
+        placeholder="${escapeHtml(placeholder)}"
+        autocomplete="off"
+      />
+      ${val ? `<button type="button" class="search-clear" data-action="clear-search" data-view="${escapeHtml(view)}" aria-label="Limpar busca">✕</button>` : ''}
+    </div>
+  `;
+}
+
 export function updateTopbarAndBanner(state) {
   const dateBtn = document.getElementById('btn-today');
   if (dateBtn) {
@@ -125,6 +170,11 @@ export function renderCurrentView(state) {
   const container = document.getElementById('view-container');
   if (!container) return;
 
+  // Preserve search focus & caret if user is typing in search bar
+  const activeEl = document.activeElement;
+  const focusedSearchView = activeEl?.dataset?.searchView || null;
+  const caretPos = focusedSearchView ? activeEl.selectionStart : null;
+
   if (currentView === 'today') {
     container.innerHTML = renderTodayView(state);
   } else if (currentView === 'routines') {
@@ -133,6 +183,16 @@ export function renderCurrentView(state) {
     container.innerHTML = renderGoalsView(state);
   } else if (currentView === 'insights') {
     container.innerHTML = renderInsightsView(state);
+  }
+
+  if (focusedSearchView) {
+    const input = container.querySelector(`input[data-search-view="${focusedSearchView}"]`);
+    if (input) {
+      input.focus();
+      if (typeof caretPos === 'number') {
+        input.setSelectionRange(caretPos, caretPos);
+      }
+    }
   }
 }
 
@@ -147,6 +207,16 @@ function renderCategoryPill(categoryId) {
   return `<span class="cat-pill" style="color:${cat.color};background:${cat.bg}">${escapeHtml(cat.label)}</span>`;
 }
 
+function renderStatusBadge(status) {
+  if (status === 'postponed') {
+    return `<span class="status-pill status-postponed">↷ Postergado</span>`;
+  }
+  if (status === 'cancelled') {
+    return `<span class="status-pill status-cancelled">✕ Cancelado</span>`;
+  }
+  return '';
+}
+
 function categoryOptions(selected) {
   return CATEGORIES.map(
     (c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
@@ -155,45 +225,47 @@ function categoryOptions(selected) {
 
 function renderTodayView(state) {
   const blocks = state.dayBlocks;
+  const query = searchQueries.today;
+  const filteredBlocks = blocks.filter((b) => {
+    const cat = getCategoryMeta(b.category);
+    const st = getStatusMeta(b.status);
+    return matchesQuery(query, b.title, b.notes, b.aiFootnote, b.plannedMinutes, cat.label, st.label);
+  });
+
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
-  const totalPlannedMin = blocks.reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
-  const doneCount = blocks.filter((b) => b.status === 'done').length;
-  const completionPct = blocks.length > 0 ? Math.round((doneCount / blocks.length) * 100) : 0;
 
-  // Weekly logged seconds for quick rhythm tile
-  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  const weekLogs = state.timeLogs.filter((l) => (l.startTime || 0) >= sevenDaysAgo);
-  const weekSeconds = weekLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
-  const activeDays7d = new Set(weekLogs.map((l) => l.date)).size;
+  // Exclude intentionally cancelled blocks from completion denominator
+  const activeScopeBlocks = blocks.filter((b) => b.status !== 'cancelled');
+  const doneCount = activeScopeBlocks.filter((b) => b.status === 'done').length;
+  const postponedCount = blocks.filter((b) => b.status === 'postponed').length;
+  const completionPct = activeScopeBlocks.length > 0 ? Math.round((doneCount / activeScopeBlocks.length) * 100) : 0;
 
-  const kpiStripHtml = `
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div>
-          <div class="kpi-label">Progresso</div>
-          <div class="kpi-value">${doneCount}/${blocks.length}</div>
-          <div class="kpi-sub">blocos feitos</div>
-        </div>
-        ${renderProgressRing(completionPct, 52, 5)}
+  // Compact minimalist summary strip (details/charts stay in Resumo!)
+  const summaryBarHtml = `
+    <div class="day-summary-bar">
+      <div class="day-summary-metrics">
+        ${renderProgressRing(completionPct, 36, 4)}
+        <span><strong>${doneCount}/${activeScopeBlocks.length}</strong> concluídos</span>
+        <span>Tempo real: <strong>${formatDurationCompact(totalTodaySeconds)}</strong></span>
+        ${postponedCount > 0 ? `<span class="muted">${postponedCount} postergado(s)</span>` : ''}
       </div>
-      <div class="kpi-card">
-        <div>
-          <div class="kpi-label">Tempo Real</div>
-          <div class="kpi-value">${formatDurationCompact(totalTodaySeconds)}</div>
-          <div class="kpi-sub">Prev: ${formatDurationCompact(totalPlannedMin * 60)}</div>
-        </div>
-      </div>
-      <div class="kpi-card kpi-span-2">
-        <div>
-          <div class="kpi-label">Últimos 7 dias</div>
-          <div class="kpi-value">${formatDurationCompact(weekSeconds)}</div>
-          <div class="kpi-sub">${activeDays7d} dia(s) com registro</div>
-        </div>
-        <button class="btn btn-ghost btn-sm" data-action="go-insights">Gráficos ›</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Trazer blocos pendentes ou postergados de ontem">↺ Ontem</button>
+        <button class="btn btn-ghost btn-sm" data-action="go-insights">Resumo ›</button>
       </div>
     </div>
   `;
+
+  // Due recurring blocks banner for this weekday
+  const dueRecurring = store.getDueRecurringBlocks(state.selectedDate);
+  const recurringBannerHtml =
+    dueRecurring.length > 0
+      ? `<div class="recurring-banner">
+           <span>↻ <strong>${dueRecurring.length}</strong> bloco(s) recorrente(s) para ${escapeHtml(formatDateLabel(state.selectedDate))}: <span class="muted">${escapeHtml(dueRecurring.map((r) => r.title).slice(0, 3).join(', '))}${dueRecurring.length > 3 ? '…' : ''}</span></span>
+           <button class="btn btn-primary btn-sm" data-action="apply-due-recurring">Adicionar ao dia</button>
+         </div>`
+      : '';
 
   const quickInlineHtml = `
     <form id="quick-add-inline-form" class="quick-add-form">
@@ -206,31 +278,53 @@ function renderTodayView(state) {
   `;
 
   const blocksHtml =
-    blocks.length === 0
+    filteredBlocks.length === 0
       ? `<div class="empty-state">
-           <p>Nenhum bloco planejado para ${escapeHtml(formatDateLabel(state.selectedDate))}.</p>
-           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-             <button class="btn btn-primary btn-sm" data-action="open-add-block">+ Bloco detalhado</button>
-             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Montar dia com IA</button>
-           </div>
+           <p>${
+             query
+               ? `Nenhum bloco encontrado para "${escapeHtml(query)}".`
+               : `Nenhum bloco planejado para ${escapeHtml(formatDateLabel(state.selectedDate))}.`
+           }</p>
+           ${
+             !query
+               ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" data-action="open-add-block">+ Bloco detalhado</button>
+                    <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Montar dia com IA</button>
+                  </div>`
+               : ''
+           }
          </div>`
       : `<div class="block-list">
-           ${blocks
-             .map((b, idx) => {
+           ${filteredBlocks
+             .map((b) => {
+               const realIdx = blocks.findIndex((x) => x.id === b.id);
                const isActive = state.activeSession?.blockId === b.id;
                const isDone = b.status === 'done';
+               const isPostponed = b.status === 'postponed';
+               const isCancelled = b.status === 'cancelled';
                const isExpanded = expandedBlockId === b.id;
                const isInlineEditing = inlineEditBlockId === b.id;
                const loggedSec = getBlockLoggedSecondsToday(state, b.id);
                const linkedGoal = b.goalId ? state.goals.find((g) => g.id === b.goalId) : null;
                const catMeta = getCategoryMeta(b.category);
+               const cardStateClass = isActive
+                 ? 'is-active'
+                 : isDone
+                   ? 'is-done'
+                   : isPostponed
+                     ? 'is-postponed'
+                     : isCancelled
+                       ? 'is-cancelled'
+                       : '';
+
+               const footnoteText = b.aiFootnote || (b.notes && !isExpanded ? b.notes : '');
 
                return `
-                 <div class="block-card ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}" style="--cat-color:${catMeta.color}" data-block-id="${escapeHtml(b.id)}" draggable="true">
+                 <div class="block-card ${cardStateClass}" style="--cat-color:${catMeta.color}" data-block-id="${escapeHtml(b.id)}" draggable="true">
                    <div class="block-main">
                      <span class="drag-handle" title="Arraste para reordenar" aria-hidden="true">⋮⋮</span>
                      <div class="block-left" data-action="toggle-expand" data-id="${escapeHtml(b.id)}">
-                       <button class="check-circle ${isDone ? 'checked' : ''}" data-action="toggle-done" data-id="${escapeHtml(b.id)}" aria-label="Concluir">
+                       <button class="check-circle ${isDone ? 'checked' : ''}" data-action="toggle-done" data-id="${escapeHtml(b.id)}" aria-label="Marcar como concluído">
                          ${isDone ? '✓' : ''}
                        </button>
                        <div class="block-info">
@@ -243,10 +337,17 @@ function renderTodayView(state) {
                                 </form>`
                              : `<div class="block-title" data-inline-dblclick="${escapeHtml(b.id)}" title="Clique para detalhes · Duplo clique para renomear">${escapeHtml(b.title)}</div>`
                          }
+                         ${
+                           footnoteText && !isInlineEditing
+                             ? `<div class="block-footnote">${b.aiFootnote ? '✦ ' : '📝 '}${escapeHtml(footnoteText)}</div>`
+                             : ''
+                         }
                          <div class="block-meta">
                            ${renderCategoryPill(b.category)}
+                           ${renderStatusBadge(b.status)}
                            ${b.plannedMinutes ? `<span>Prev: ${b.plannedMinutes}m</span>` : ''}
                            ${loggedSec > 0 ? `<span>Real: <strong>${formatDurationCompact(loggedSec)}</strong></span>` : ''}
+                           ${b.recurringId ? `<span title="Bloco recorrente">↻</span>` : ''}
                          </div>
                        </div>
                      </div>
@@ -259,15 +360,36 @@ function renderTodayView(state) {
                        ${
                          isActive
                            ? `<button class="btn btn-success btn-sm" data-action="finish-active">Finalizar</button>`
-                           : `<button class="btn btn-ghost btn-sm" data-action="start-block" data-id="${escapeHtml(b.id)}">Iniciar</button>`
+                           : !isCancelled
+                             ? `<button class="btn btn-ghost btn-sm" data-action="start-block" data-id="${escapeHtml(b.id)}">Iniciar</button>`
+                             : ''
                        }
                      </div>
                    </div>
                    ${
                      isExpanded
                        ? `<div class="block-details">
-                            ${b.notes ? `<p class="muted" style="margin:0 0 8px">${escapeHtml(b.notes)}</p>` : ''}
-                            ${linkedGoal ? `<p style="margin:0 0 8px">Meta vinculada: <strong>${escapeHtml(linkedGoal.title)}</strong></p>` : ''}
+                            ${linkedGoal ? `<p style="margin:0 0 8px;font-size:0.8rem">Meta vinculada: <strong>${escapeHtml(linkedGoal.title)}</strong></p>` : ''}
+
+                            <!-- 3 clear task states -->
+                            <div class="chip-row" style="margin-top:0">
+                              <span class="muted" style="font-size:0.74rem">Estado:</span>
+                              <button class="quick-chip ${b.status === 'pending' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="pending">○ Pendente</button>
+                              <button class="quick-chip ${b.status === 'done' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="done">✓ Concluído</button>
+                              <button class="quick-chip ${b.status === 'postponed' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="postponed">↷ Postergado</button>
+                              <button class="quick-chip ${b.status === 'cancelled' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="cancelled">✕ Cancelado</button>
+                            </div>
+
+                            <!-- Inline quick note inside the block -->
+                            <form class="inline-note-form" data-block-id="${escapeHtml(b.id)}">
+                              <input class="input" name="noteText" value="${escapeHtml(b.notes || '')}" placeholder="Nota rápida (ex: treino 3x10 60kg, detalhe do sprint)..." />
+                              <button class="btn btn-ghost btn-sm" type="submit">Salvar nota</button>
+                              ${
+                                b.notes
+                                  ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ai-footnote-block" data-id="${escapeHtml(b.id)}" title="Gerar resumo curto (nota de rodapé) com IA">✦ Resumo</button>`
+                                  : ''
+                              }
+                            </form>
 
                             <!-- Fast 1-tap duration & category edits -->
                             <div class="chip-row">
@@ -286,9 +408,9 @@ function renderTodayView(state) {
 
                             <div class="block-details-actions" style="margin-top:12px">
                               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                <button class="icon-btn icon-btn-sm" data-action="move-up" data-id="${escapeHtml(b.id)}" ${idx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
-                                <button class="icon-btn icon-btn-sm" data-action="move-down" data-id="${escapeHtml(b.id)}" ${idx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
-                                <button class="btn btn-ghost btn-sm" data-action="move-tomorrow" data-id="${escapeHtml(b.id)}" title="Mover para o dia seguinte">→ Amanhã</button>
+                                <button class="icon-btn icon-btn-sm" data-action="move-up" data-id="${escapeHtml(b.id)}" ${realIdx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
+                                <button class="icon-btn icon-btn-sm" data-action="move-down" data-id="${escapeHtml(b.id)}" ${realIdx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
+                                <button class="btn btn-ghost btn-sm" data-action="postpone-tomorrow" data-id="${escapeHtml(b.id)}" title="Marcar como postergado hoje e agendar para amanhã">↷ Adiar p/ amanhã</button>
                                 <button class="btn btn-ghost btn-sm" data-action="duplicate-block" data-id="${escapeHtml(b.id)}" title="Duplicar bloco">⧉</button>
                               </div>
                               <div style="display:flex;gap:6px">
@@ -305,62 +427,6 @@ function renderTodayView(state) {
              .join('')}
          </div>`;
 
-  // Category breakdown for today (SVG Donut)
-  const byCat = {};
-  for (const log of todayLogs) {
-    byCat[log.category] = (byCat[log.category] || 0) + (log.durationSeconds || 0);
-  }
-  const todayDonutHtml =
-    totalTodaySeconds > 0
-      ? renderCategoryDonut(byCat, { size: 124, stroke: 15 })
-      : '<p class="muted" style="font-size:0.83rem;margin:0">Inicie um bloco para ver o gráfico do dia.</p>';
-
-  // Compact active goals card (Progressive disclosure)
-  const activeGoals = state.goals.filter((g) => {
-    const subs = g.subtasks || [];
-    return subs.length === 0 || subs.some((s) => !s.done);
-  });
-
-  const goalsCompactHtml =
-    activeGoals.length > 0
-      ? activeGoals
-          .slice(0, 4)
-          .map((g) => {
-            const subs = g.subtasks || [];
-            const done = subs.filter((s) => s.done).length;
-            const pct = subs.length > 0 ? Math.round((done / subs.length) * 100) : 0;
-            const isOpen = expandedTodayGoalId === g.id;
-            return `
-              <div class="compact-goal">
-                <div class="compact-goal-header" data-action="toggle-today-goal" data-id="${escapeHtml(g.id)}">
-                  <span style="font-weight:500">${escapeHtml(g.title)}</span>
-                  <span class="muted" style="font-size:0.78rem">${done}/${subs.length}</span>
-                </div>
-                <div class="progress-track">
-                  <div class="progress-fill" style="width:${pct}%"></div>
-                </div>
-                ${
-                  isOpen && subs.length > 0
-                    ? `<div class="subtask-list" style="margin-top:8px">
-                         ${subs
-                           .map(
-                             (st) => `
-                               <label class="subtask-left ${st.done ? 'muted' : ''}" style="font-size:0.82rem">
-                                 <input type="checkbox" ${st.done ? 'checked' : ''} data-action="toggle-subtask" data-goal-id="${escapeHtml(g.id)}" data-sub-id="${escapeHtml(st.id)}" />
-                                 <span style="${st.done ? 'text-decoration:line-through' : ''}">${escapeHtml(st.title)}</span>
-                               </label>
-                             `
-                           )
-                           .join('')}
-                       </div>`
-                    : ''
-                }
-              </div>
-            `;
-          })
-          .join('')
-      : `<p class="muted" style="font-size:0.83rem;margin:0">Todas as metas concluídas ou nenhuma cadastrada.</p>`;
-
   const routinesQuick =
     state.routines.length > 0
       ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
@@ -371,40 +437,26 @@ function renderTodayView(state) {
              )
              .join('')}
          </div>`
-      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos na aba Rotinas ou gere com IA para preencher o dia com 1 toque.</p>`;
+      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos em Rotinas para montar o dia com 1 toque.</p>`;
 
   return `
     <div class="section-header">
-      <h2>Fluxo do Dia</h2>
-      <div style="display:flex;align-items:center;gap:8px">
-        <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Importar blocos pendentes do dia anterior">↺ Pendentes de ontem</button>
-      </div>
+      <h2>Execução do Dia</h2>
+      <button class="btn btn-ghost btn-sm" data-action="go-goals">Metas & Sprints ›</button>
     </div>
-    ${kpiStripHtml}
+    ${summaryBarHtml}
+    ${recurringBannerHtml}
     <div class="grid-today">
       <div>
+        ${renderSearchBar('today', 'Buscar blocos, notas ou números...')}
         ${quickInlineHtml}
         ${blocksHtml}
       </div>
       <div style="display:flex;flex-direction:column;gap:14px">
         <div class="card">
-          <div class="stat-row" style="margin-bottom:10px">
-            <h3 class="card-title" style="margin:0">Distribuição de hoje</h3>
-            <strong>${formatDurationCompact(totalTodaySeconds)}</strong>
-          </div>
-          ${todayDonutHtml}
-        </div>
-        <div class="card">
-          <div class="stat-row" style="margin-bottom:6px">
-            <h3 class="card-title" style="margin:0">Metas ativas</h3>
-            <button class="link-btn" data-action="go-goals">Ver todas</button>
-          </div>
-          ${goalsCompactHtml}
-        </div>
-        <div class="card">
           <div class="stat-row" style="margin-bottom:4px">
             <h3 class="card-title" style="margin:0">Aplicar rotina flexível</h3>
-            <button class="link-btn" data-action="open-ai">✦ Gerar com IA</button>
+            <button class="link-btn" data-action="open-ai">✦ IA</button>
           </div>
           ${routinesQuick}
         </div>
@@ -414,17 +466,34 @@ function renderTodayView(state) {
 }
 
 function renderRoutinesView(state) {
+  const query = searchQueries.routines;
+  const filteredRoutines = state.routines.filter((r) =>
+    matchesQuery(
+      query,
+      r.name,
+      r.description,
+      (r.blocks || []).map((b) => `${b.title} ${b.plannedMinutes}`)
+    )
+  );
+  const filteredRecurring = state.recurringBlocks.filter((r) =>
+    matchesQuery(query, r.title, r.notes, r.plannedMinutes, formatRecurrenceLabel(r.recurrence))
+  );
+
   const cards =
-    state.routines.length === 0
+    filteredRoutines.length === 0
       ? `<div class="empty-state">
-           <p>Nenhuma rotina flexível cadastrada ainda.</p>
-           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-             <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
-             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Criar com IA</button>
-           </div>
+           <p>${query ? `Nenhuma rotina encontrada para "${escapeHtml(query)}".` : 'Nenhuma rotina flexível cadastrada ainda.'}</p>
+           ${
+             !query
+               ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
+                    <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Criar com IA</button>
+                  </div>`
+               : ''
+           }
          </div>`
       : `<div class="grid-cards">
-           ${state.routines
+           ${filteredRoutines
              .map((r) => {
                const totalMin = (r.blocks || []).reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
                return `
@@ -454,6 +523,38 @@ function renderRoutinesView(state) {
              .join('')}
          </div>`;
 
+  const recurringSection = `
+    <div style="margin-top:22px">
+      <div class="section-header" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:1rem">Blocos Recorrentes (por dia da semana)</h3>
+        <button class="btn btn-ghost btn-sm" data-action="open-add-block">+ Novo bloco recorrente</button>
+      </div>
+      ${
+        filteredRecurring.length === 0
+          ? `<p class="muted" style="font-size:0.84rem">Nenhum bloco recorrente cadastrado. Ao criar um bloco em "+ Bloco", escolha a recorrência por dia da semana.</p>`
+          : `<div class="grid-cards">
+               ${filteredRecurring
+                 .map(
+                   (r) => `
+                     <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                       <div>
+                         <div style="font-weight:600;font-size:0.92rem">${escapeHtml(r.title)}</div>
+                         <div class="block-meta">
+                           ${renderCategoryPill(r.category)}
+                           <span>${escapeHtml(formatRecurrenceLabel(r.recurrence))}</span>
+                           ${r.plannedMinutes ? `<span>${r.plannedMinutes}m</span>` : ''}
+                         </div>
+                       </div>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-recurring" data-id="${escapeHtml(r.id)}">Excluir</button>
+                     </div>
+                   `
+                 )
+                 .join('')}
+             </div>`
+      }
+    </div>
+  `;
+
   return `
     <div class="section-header">
       <h2>Rotinas Flexíveis</h2>
@@ -462,26 +563,49 @@ function renderRoutinesView(state) {
         <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Nova rotina</button>
       </div>
     </div>
+    ${renderSearchBar('routines', 'Buscar rotinas, blocos ou recorrências...')}
     ${cards}
+    ${recurringSection}
   `;
 }
 
 function renderGoalsView(state) {
+  const query = searchQueries.goals;
+  const filteredGoals = state.goals.filter((g) => {
+    const cat = getCategoryMeta(g.category);
+    return matchesQuery(
+      query,
+      g.title,
+      g.sprint,
+      g.notes,
+      g.aiFootnote,
+      g.targetDate,
+      cat.label,
+      formatRecurrenceLabel(g.recurrence),
+      (g.subtasks || []).map((s) => s.title)
+    );
+  });
+
   const cards =
-    state.goals.length === 0
+    filteredGoals.length === 0
       ? `<div class="empty-state">
-           <p>Nenhuma meta ou sprint de férias cadastrado ainda.</p>
-           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-             <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Criar primeira meta</button>
-             <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Quebrar meta com IA</button>
-           </div>
+           <p>${query ? `Nenhuma meta encontrada para "${escapeHtml(query)}".` : 'Nenhuma meta ou sprint cadastrado ainda.'}</p>
+           ${
+             !query
+               ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Criar primeira meta</button>
+                    <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Quebrar meta com IA</button>
+                  </div>`
+               : ''
+           }
          </div>`
       : `<div class="grid-cards">
-           ${state.goals
+           ${filteredGoals
              .map((g) => {
                const subs = g.subtasks || [];
                const done = subs.filter((s) => s.done).length;
                const pct = subs.length > 0 ? Math.round((done / subs.length) * 100) : 0;
+               const recLabel = formatRecurrenceLabel(g.recurrence);
 
                return `
                  <div class="card">
@@ -491,11 +615,15 @@ function renderGoalsView(state) {
                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px">
                          ${renderCategoryPill(g.category)}
                          ${g.sprint ? `<span class="cat-pill" style="background:var(--surface-subtle);color:var(--text)">${escapeHtml(g.sprint)}</span>` : ''}
+                         ${recLabel ? `<span class="cat-pill" style="background:var(--primary-soft);color:var(--primary)">${escapeHtml(recLabel)}</span>` : ''}
                          ${g.targetDate ? `<span class="muted" style="font-size:0.76rem">Até ${escapeHtml(g.targetDate)}</span>` : ''}
                        </div>
                      </div>
                      <strong style="font-size:0.85rem">${pct}%</strong>
                    </div>
+
+                   ${g.aiFootnote ? `<div class="block-footnote" style="margin-bottom:6px">✦ ${escapeHtml(g.aiFootnote)}</div>` : ''}
+                   ${g.notes ? `<p class="muted" style="font-size:0.8rem;margin:0 0 8px">${escapeHtml(g.notes)}</p>` : ''}
 
                    <div class="progress-track">
                      <div class="progress-fill" style="width:${pct}%"></div>
@@ -522,9 +650,18 @@ function renderGoalsView(state) {
                      <button class="btn btn-ghost btn-sm" type="submit">+</button>
                    </form>
 
-                   <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
-                     <button class="btn btn-ghost btn-sm" data-action="edit-goal" data-id="${escapeHtml(g.id)}">Editar</button>
-                     <button class="btn btn-danger-ghost btn-sm" data-action="delete-goal" data-id="${escapeHtml(g.id)}">Excluir</button>
+                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+                     <div>
+                       ${
+                         g.notes
+                           ? `<button class="btn btn-ghost btn-sm" data-action="ai-footnote-goal" data-id="${escapeHtml(g.id)}" title="Gerar nota de rodapé curta com IA">✦ Resumo</button>`
+                           : ''
+                       }
+                     </div>
+                     <div style="display:flex;gap:6px">
+                       <button class="btn btn-ghost btn-sm" data-action="edit-goal" data-id="${escapeHtml(g.id)}">Editar</button>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-goal" data-id="${escapeHtml(g.id)}">Excluir</button>
+                     </div>
                    </div>
                  </div>
                `;
@@ -540,6 +677,7 @@ function renderGoalsView(state) {
         <button class="btn btn-primary btn-sm" data-action="open-add-goal">+ Nova meta</button>
       </div>
     </div>
+    ${renderSearchBar('goals', 'Buscar metas, sprints, notas ou submetas...')}
     ${cards}
   `;
 }
@@ -547,43 +685,30 @@ function renderGoalsView(state) {
 function renderInsightsView(state) {
   const todayKey = getLocalDateKey();
   const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const query = searchQueries.insights;
 
-  const filteredLogs = state.timeLogs.filter((l) => {
+  const rangeLogs = state.timeLogs.filter((l) => {
     if (insightsRange === 'today') return l.date === todayKey;
     if (insightsRange === '7d') return (l.startTime || 0) >= sevenDaysAgo;
     return true;
   });
 
-  const totalSecs = filteredLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
+  const filteredLogs = rangeLogs.filter((l) => {
+    const cat = getCategoryMeta(l.category);
+    return matchesQuery(query, l.title, l.date, cat.label, formatDurationCompact(l.durationSeconds));
+  });
+
+  const totalSecs = rangeLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
   const byCat = {};
-  for (const log of filteredLogs) {
+  for (const log of rangeLogs) {
     byCat[log.category] = (byCat[log.category] || 0) + (log.durationSeconds || 0);
   }
 
-  const catSummary = Object.entries(byCat)
-    .sort((a, b) => b[1] - a[1])
-    .map(([catId, secs]) => {
-      const cat = getCategoryMeta(catId);
-      const pct = totalSecs > 0 ? Math.round((secs / totalSecs) * 100) : 0;
-      return `
-        <div style="margin-bottom:10px">
-          <div class="stat-row">
-            <span>${escapeHtml(cat.label)} (${pct}%)</span>
-            <strong>${formatDurationCompact(secs)}</strong>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" style="width:${pct}%;background:${cat.color}"></div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
   const logsList =
     filteredLogs.length === 0
-      ? `<p class="muted" style="font-size:0.86rem">Nenhum registro de tempo neste período.</p>`
+      ? `<p class="muted" style="font-size:0.86rem">Nenhum registro de tempo encontrado.</p>`
       : filteredLogs
-          .slice(0, 40)
+          .slice(0, 50)
           .map(
             (l) => `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)">
@@ -639,9 +764,45 @@ function renderInsightsView(state) {
 
     <div class="card">
       <h3 class="card-title">Registros recentes</h3>
+      ${renderSearchBar('insights', 'Filtrar histórico por atividade, categoria ou data...')}
       ${logsList}
     </div>
   `;
+}
+
+/* Recurrence form snippet */
+function renderRecurrenceFields(recurrence = null) {
+  const type = recurrence?.type || 'none';
+  const days = new Set(Array.isArray(recurrence?.days) ? recurrence.days.map(Number) : []);
+
+  return `
+    <div class="form-group">
+      <label>Recorrência</label>
+      <select class="select" name="recurrenceType" id="recurrence-type-select">
+        <option value="none" ${type === 'none' ? 'selected' : ''}>Não repetir (único)</option>
+        <option value="daily" ${type === 'daily' ? 'selected' : ''}>Contínuo (todos os dias)</option>
+        <option value="weekdays" ${type === 'weekdays' ? 'selected' : ''}>Dias específicos da semana</option>
+      </select>
+      <div id="weekday-picker-wrap" class="weekday-picker ${type === 'weekdays' ? '' : 'hidden'}">
+        ${WEEKDAYS.map(
+          (w) => `
+            <label class="weekday-chip">
+              <input type="checkbox" name="recurrenceDays" value="${w.id}" ${days.has(w.id) ? 'checked' : ''} />
+              <span>${w.short}</span>
+            </label>
+          `
+        ).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function bindRecurrenceToggle() {
+  const select = document.getElementById('recurrence-type-select');
+  const wrap = document.getElementById('weekday-picker-wrap');
+  select?.addEventListener('change', () => {
+    wrap?.classList.toggle('hidden', select.value !== 'weekdays');
+  });
 }
 
 /* Modal Helpers */
@@ -665,8 +826,12 @@ export function openBlockModal(existing = null) {
     )
   ].join('');
 
+  const linkedRec = existing?.recurringId
+    ? store.state.recurringBlocks.find((r) => r.id === existing.recurringId)
+    : null;
+
   openModal(
-    existing ? 'Editar Bloco' : 'Novo Bloco do Dia',
+    existing ? 'Detalhes do Bloco' : 'Novo Bloco do Dia',
     `<form id="form-block" data-edit-id="${escapeHtml(existing?.id || '')}">
        <div class="form-group">
          <label>Atividade</label>
@@ -682,17 +847,20 @@ export function openBlockModal(existing = null) {
            <input class="input" type="number" name="plannedMinutes" min="0" step="5" value="${existing?.plannedMinutes ?? 30}" />
          </div>
        </div>
+       ${!existing ? renderRecurrenceFields(linkedRec?.recurrence) : ''}
        <div class="form-group">
          <label>Vincular a uma meta (opcional)</label>
          <select class="select" name="goalId">${goalOptions}</select>
        </div>
        <div class="form-group">
-         <label>Notas (opcional)</label>
-         <textarea class="textarea" name="notes" rows="2" placeholder="Detalhes ou checklist rápido...">${escapeHtml(existing?.notes || '')}</textarea>
+         <label>Nota rápida (opcional)</label>
+         <textarea class="textarea" name="notes" rows="2" placeholder="Ex: Supino 3x10 60kg, ou detalhes do sprint...">${escapeHtml(existing?.notes || '')}</textarea>
        </div>
        <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar alterações' : 'Adicionar ao dia'}</button>
      </form>`
   );
+
+  bindRecurrenceToggle();
 }
 
 export function openRoutineModal(existing = null) {
@@ -759,6 +927,11 @@ export function openGoalModal(existing = null) {
          <label>Prazo alvo (opcional)</label>
          <input class="input" type="date" name="targetDate" value="${escapeHtml(existing?.targetDate || '')}" />
        </div>
+       ${renderRecurrenceFields(existing?.recurrence)}
+       <div class="form-group">
+         <label>Nota / referência curta (opcional)</label>
+         <textarea class="textarea" name="notes" rows="2" placeholder="Detalhes ou critério de sucesso...">${escapeHtml(existing?.notes || '')}</textarea>
+       </div>
        ${
          !existing
            ? `<div class="form-group">
@@ -770,6 +943,8 @@ export function openGoalModal(existing = null) {
        <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar meta' : 'Criar meta'}</button>
      </form>`
   );
+
+  bindRecurrenceToggle();
 }
 
 export function openManualLogModal(existing = null) {
@@ -919,7 +1094,6 @@ export function openAIModal(defaultTab = null) {
     `
   );
 
-  // Bind AI modal interactions
   const showAIError = (msg) => {
     const el = document.getElementById('ai-error');
     if (!el) return;
@@ -957,17 +1131,6 @@ export function openAIModal(defaultTab = null) {
       document.getElementById('ai-panel-bridge')?.classList.toggle('hidden', target !== 'bridge');
       showAIError('');
     });
-  });
-
-  document.getElementById('btn-save-inline-key')?.addEventListener('click', () => {
-    const keyVal = document.getElementById('ai-inline-key')?.value || '';
-    if (!keyVal.trim()) {
-      showAIError('Cole uma chave válida da Gemini API.');
-      return;
-    }
-    setGeminiApiKey(keyVal);
-    showToast('Chave Gemini salva localmente!');
-    openAIModal('direct');
   });
 
   document.getElementById('btn-ai-open-settings')?.addEventListener('click', () => {
@@ -1144,10 +1307,6 @@ export function setExpandedBlockId(id) {
 
 export function setInlineEditBlockId(id) {
   inlineEditBlockId = id;
-}
-
-export function setExpandedTodayGoalId(id) {
-  expandedTodayGoalId = expandedTodayGoalId === id ? null : id;
 }
 
 export function setInsightsRange(range) {

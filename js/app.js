@@ -7,12 +7,14 @@ import {
 } from './firebase-service.js';
 import { store } from './store.js';
 import { shiftDateKey, getLocalDateKey } from './utils.js';
+import { generateShortFootnote } from './ai-service.js';
 import {
   applyTheme,
   getSavedTheme,
   cycleTheme,
   showToast,
   setCurrentView,
+  setSearchQuery,
   renderCurrentView,
   updateActiveTimerDisplay,
   updateTopbarAndBanner,
@@ -25,7 +27,6 @@ import {
   closeModal,
   setExpandedBlockId,
   setInlineEditBlockId,
-  setExpandedTodayGoalId,
   setInsightsRange,
   createSubtaskFromInput
 } from './ui.js';
@@ -128,6 +129,9 @@ function bindGlobalEvents() {
       if (e.target.closest('.inline-edit-form')) return;
       setExpandedBlockId(id);
       renderCurrentView(store.state);
+    } else if (action === 'clear-search') {
+      setSearchQuery(target.dataset.view, '');
+      renderCurrentView(store.state);
     } else if (action === 'start-inline-edit') {
       e.stopPropagation();
       setInlineEditBlockId(id);
@@ -137,6 +141,71 @@ function bindGlobalEvents() {
       e.stopPropagation();
       setInlineEditBlockId(null);
       renderCurrentView(store.state);
+    } else if (action === 'set-status') {
+      const status = target.dataset.status;
+      await store.setBlockStatus(id, status);
+      const statusLabels = {
+        pending: 'Pendente',
+        done: 'Concluído',
+        postponed: 'Postergado',
+        cancelled: 'Cancelado'
+      };
+      showToast(`Status: ${statusLabels[status] || status}`);
+    } else if (action === 'postpone-tomorrow') {
+      const ok = await store.postponeBlockToTomorrow(id);
+      if (ok) showToast('Postergado hoje e agendado para amanhã!');
+    } else if (action === 'apply-due-recurring') {
+      const count = await store.applyDueRecurringBlocks();
+      if (count > 0) showToast(`${count} bloco(s) recorrente(s) adicionado(s)!`);
+    } else if (action === 'delete-recurring') {
+      await store.deleteRecurringBlock(id);
+      showToast('Recorrência removida.');
+    } else if (action === 'ai-footnote-block') {
+      const block = store.state.dayBlocks.find((b) => b.id === id);
+      if (!block) return;
+      target.disabled = true;
+      const orig = target.textContent;
+      target.textContent = '...';
+      try {
+        const siblings = store.state.dayBlocks
+          .filter((b) => b.id !== id && b.category === block.category)
+          .map((b) => b.title);
+        const footnote = await generateShortFootnote({
+          title: block.title,
+          notes: block.notes,
+          siblings
+        });
+        await store.updateBlock(id, { aiFootnote: footnote });
+        showToast('Nota de rodapé gerada!');
+      } catch (err) {
+        showToast(err?.message || 'Erro ao gerar resumo.', { isError: true });
+      } finally {
+        target.disabled = false;
+        target.textContent = orig;
+      }
+    } else if (action === 'ai-footnote-goal') {
+      const goal = store.state.goals.find((g) => g.id === id);
+      if (!goal) return;
+      target.disabled = true;
+      const orig = target.textContent;
+      target.textContent = '...';
+      try {
+        const siblings = store.state.goals
+          .filter((g) => g.id !== id)
+          .map((g) => g.title);
+        const footnote = await generateShortFootnote({
+          title: goal.title,
+          notes: goal.notes,
+          siblings
+        });
+        await store.saveGoal({ ...goal, aiFootnote: footnote });
+        showToast('Nota de rodapé gerada!');
+      } catch (err) {
+        showToast(err?.message || 'Erro ao gerar resumo.', { isError: true });
+      } finally {
+        target.disabled = false;
+        target.textContent = orig;
+      }
     } else if (action === 'adjust-min') {
       const block = store.state.dayBlocks.find((b) => b.id === id);
       if (block) {
@@ -152,9 +221,6 @@ function bindGlobalEvents() {
     } else if (action === 'duplicate-block') {
       await store.duplicateBlock(id);
       showToast('Bloco duplicado!');
-    } else if (action === 'toggle-today-goal') {
-      setExpandedTodayGoalId(id);
-      renderCurrentView(store.state);
     } else if (action === 'go-goals') {
       setCurrentView('goals');
     } else if (action === 'go-insights') {
@@ -174,10 +240,6 @@ function bindGlobalEvents() {
       await store.moveBlock(id, -1);
     } else if (action === 'move-down') {
       await store.moveBlock(id, 1);
-    } else if (action === 'move-tomorrow') {
-      const tomorrowKey = shiftDateKey(store.state.selectedDate, 1);
-      const moved = await store.moveBlockToDate(id, tomorrowKey);
-      if (moved) showToast('Bloco movido para o dia seguinte.');
     } else if (action === 'pull-yesterday') {
       const count = await store.pullPendingFromYesterday();
       if (count > 0) {
@@ -240,6 +302,14 @@ function bindGlobalEvents() {
     }
   });
 
+  // Live search filtering
+  document.getElementById('view-container')?.addEventListener('input', (e) => {
+    const searchInput = e.target.closest('input[data-search-view]');
+    if (!searchInput) return;
+    setSearchQuery(searchInput.dataset.searchView, searchInput.value);
+    renderCurrentView(store.state);
+  });
+
   document.getElementById('view-container')?.addEventListener('submit', async (e) => {
     if (e.target.id === 'quick-add-inline-form') {
       e.preventDefault();
@@ -261,6 +331,15 @@ function bindGlobalEvents() {
         showToast('Título atualizado!');
       } else {
         renderCurrentView(store.state);
+      }
+    } else if (e.target.classList.contains('inline-note-form')) {
+      e.preventDefault();
+      const blockId = e.target.dataset.blockId;
+      const input = e.target.querySelector('input[name="noteText"]');
+      const notes = String(input?.value || '').trim();
+      if (blockId) {
+        await store.updateBlock(blockId, { notes });
+        showToast(notes ? 'Nota salva!' : 'Nota removida.');
       }
     } else if (e.target.classList.contains('add-subtask-form')) {
       e.preventDefault();
@@ -342,19 +421,33 @@ function bindGlobalEvents() {
 
     if (form.id === 'form-block') {
       const editId = form.dataset.editId;
+      const recType = String(fd.get('recurrenceType') || 'none');
+      const recDays = fd.getAll('recurrenceDays').map(Number);
+      const recurrence =
+        recType !== 'none'
+          ? { type: recType, days: recType === 'weekdays' ? recDays : [] }
+          : null;
+
       const payload = {
         title: String(fd.get('title') || ''),
         category: String(fd.get('category') || 'projetos'),
         plannedMinutes: Number(fd.get('plannedMinutes') || 0),
         goalId: String(fd.get('goalId') || ''),
-        notes: String(fd.get('notes') || '')
+        notes: String(fd.get('notes') || ''),
+        recurrence
       };
       if (editId) {
-        await store.updateBlock(editId, payload);
+        await store.updateBlock(editId, {
+          title: payload.title,
+          category: payload.category,
+          plannedMinutes: payload.plannedMinutes,
+          goalId: payload.goalId,
+          notes: payload.notes
+        });
         showToast('Bloco atualizado!');
       } else {
         await store.addBlock(payload);
-        showToast('Bloco adicionado!');
+        showToast(recurrence ? 'Bloco e recorrência adicionados!' : 'Bloco adicionado!');
       }
       closeModal();
     } else if (form.id === 'form-routine') {
@@ -388,13 +481,23 @@ function bindGlobalEvents() {
             .filter(Boolean)
             .map(createSubtaskFromInput);
 
+      const recType = String(fd.get('recurrenceType') || 'none');
+      const recDays = fd.getAll('recurrenceDays').map(Number);
+      const recurrence =
+        recType !== 'none'
+          ? { type: recType, days: recType === 'weekdays' ? recDays : [] }
+          : { type: 'none', days: [] };
+
       await store.saveGoal({
         id: editId || undefined,
         createdAt: existing?.createdAt,
+        aiFootnote: existing?.aiFootnote || '',
         title: String(fd.get('title') || ''),
         category: String(fd.get('category') || 'projetos'),
         sprint: String(fd.get('sprint') || ''),
         targetDate: String(fd.get('targetDate') || ''),
+        notes: String(fd.get('notes') || ''),
+        recurrence,
         subtasks
       });
       closeModal();

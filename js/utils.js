@@ -87,6 +87,55 @@ export function generateId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+export const WEEKDAYS = [
+  { id: 0, short: 'Dom', label: 'Domingo' },
+  { id: 1, short: 'Seg', label: 'Segunda' },
+  { id: 2, short: 'Ter', label: 'Terça' },
+  { id: 3, short: 'Qua', label: 'Quarta' },
+  { id: 4, short: 'Qui', label: 'Quinta' },
+  { id: 5, short: 'Sex', label: 'Sexta' },
+  { id: 6, short: 'Sáb', label: 'Sábado' }
+];
+
+export const TASK_STATUSES = {
+  pending: { id: 'pending', label: 'Pendente', icon: '○' },
+  active: { id: 'active', label: 'Em andamento', icon: '●' },
+  done: { id: 'done', label: 'Concluído', icon: '✓' },
+  postponed: { id: 'postponed', label: 'Postergado', icon: '↷' },
+  cancelled: { id: 'cancelled', label: 'Cancelado', icon: '✕' }
+};
+
+export function getStatusMeta(status) {
+  return TASK_STATUSES[status] || TASK_STATUSES.pending;
+}
+
+export function getWeekdayFromDateKey(dateKey) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, m - 1, d).getDay();
+}
+
+export function matchesRecurrence(recurrence, dateKey) {
+  if (!recurrence || recurrence.type === 'none') return false;
+  if (recurrence.type === 'daily') return true;
+  if (recurrence.type === 'weekdays' && Array.isArray(recurrence.days)) {
+    return recurrence.days.includes(getWeekdayFromDateKey(dateKey));
+  }
+  return false;
+}
+
+export function formatRecurrenceLabel(recurrence) {
+  if (!recurrence || recurrence.type === 'none') return '';
+  if (recurrence.type === 'daily') return '↻ Diário';
+  if (recurrence.type === 'weekdays' && Array.isArray(recurrence.days) && recurrence.days.length > 0) {
+    const labels = [...recurrence.days]
+      .sort((a, b) => a - b)
+      .map((d) => WEEKDAYS.find((w) => w.id === d)?.short)
+      .filter(Boolean);
+    return labels.length ? `↻ ${labels.join(' · ')}` : '';
+  }
+  return '';
+}
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
