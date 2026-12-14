@@ -223,6 +223,31 @@ class DayflowStore {
     await this.saveDayBlocks(list);
   }
 
+  async reorderBlock(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    const list = [...this.state.dayBlocks];
+    const fromIdx = list.findIndex((b) => b.id === fromId);
+    const toIdx = list.findIndex((b) => b.id === toId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [item] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, item);
+    await this.saveDayBlocks(list);
+  }
+
+  async duplicateBlock(blockId) {
+    const list = [...this.state.dayBlocks];
+    const idx = list.findIndex((b) => b.id === blockId);
+    if (idx === -1) return;
+    const orig = list[idx];
+    const copy = {
+      ...orig,
+      id: generateId('blk'),
+      status: 'pending'
+    };
+    list.splice(idx + 1, 0, copy);
+    await this.saveDayBlocks(list);
+  }
+
   async moveBlockToDate(blockId, targetDateKey) {
     const block = this.state.dayBlocks.find((b) => b.id === blockId);
     if (!block) return false;

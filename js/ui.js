@@ -21,9 +21,11 @@ import {
   generatePlanWithGemini
 } from './ai-service.js';
 import { isUidLocked } from './firebase-service.js';
+import { renderProgressRing, renderCategoryDonut, renderWeeklyBarChart } from './charts.js';
 
 let currentView = 'today';
 let expandedBlockId = null;
+let inlineEditBlockId = null;
 let expandedTodayGoalId = null;
 let insightsRange = '7d'; // 'today' | '7d' | 'all'
 let pendingAIPlan = null;
@@ -155,11 +157,47 @@ function renderTodayView(state) {
   const blocks = state.dayBlocks;
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
+  const totalPlannedMin = blocks.reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
   const doneCount = blocks.filter((b) => b.status === 'done').length;
+  const completionPct = blocks.length > 0 ? Math.round((doneCount / blocks.length) * 100) : 0;
+
+  // Weekly logged seconds for quick rhythm tile
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const weekLogs = state.timeLogs.filter((l) => (l.startTime || 0) >= sevenDaysAgo);
+  const weekSeconds = weekLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
+  const activeDays7d = new Set(weekLogs.map((l) => l.date)).size;
+
+  const kpiStripHtml = `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div>
+          <div class="kpi-label">Progresso</div>
+          <div class="kpi-value">${doneCount}/${blocks.length}</div>
+          <div class="kpi-sub">blocos feitos</div>
+        </div>
+        ${renderProgressRing(completionPct, 52, 5)}
+      </div>
+      <div class="kpi-card">
+        <div>
+          <div class="kpi-label">Tempo Real</div>
+          <div class="kpi-value">${formatDurationCompact(totalTodaySeconds)}</div>
+          <div class="kpi-sub">Prev: ${formatDurationCompact(totalPlannedMin * 60)}</div>
+        </div>
+      </div>
+      <div class="kpi-card kpi-span-2">
+        <div>
+          <div class="kpi-label">Últimos 7 dias</div>
+          <div class="kpi-value">${formatDurationCompact(weekSeconds)}</div>
+          <div class="kpi-sub">${activeDays7d} dia(s) com registro</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="go-insights">Gráficos ›</button>
+      </div>
+    </div>
+  `;
 
   const quickInlineHtml = `
     <form id="quick-add-inline-form" class="quick-add-form">
-      <input class="input" name="quickTitle" placeholder="+ Adicionar bloco rápido..." autocomplete="off" required />
+      <input class="input" name="quickTitle" placeholder="+ Adicionar bloco rápido (Enter)..." autocomplete="off" required />
       <select class="select" name="quickCategory" aria-label="Categoria">
         ${categoryOptions('projetos')}
       </select>
@@ -182,18 +220,29 @@ function renderTodayView(state) {
                const isActive = state.activeSession?.blockId === b.id;
                const isDone = b.status === 'done';
                const isExpanded = expandedBlockId === b.id;
+               const isInlineEditing = inlineEditBlockId === b.id;
                const loggedSec = getBlockLoggedSecondsToday(state, b.id);
                const linkedGoal = b.goalId ? state.goals.find((g) => g.id === b.goalId) : null;
+               const catMeta = getCategoryMeta(b.category);
 
                return `
-                 <div class="block-card ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}" data-block-id="${escapeHtml(b.id)}">
+                 <div class="block-card ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}" style="--cat-color:${catMeta.color}" data-block-id="${escapeHtml(b.id)}" draggable="true">
                    <div class="block-main">
+                     <span class="drag-handle" title="Arraste para reordenar" aria-hidden="true">⋮⋮</span>
                      <div class="block-left" data-action="toggle-expand" data-id="${escapeHtml(b.id)}">
                        <button class="check-circle ${isDone ? 'checked' : ''}" data-action="toggle-done" data-id="${escapeHtml(b.id)}" aria-label="Concluir">
                          ${isDone ? '✓' : ''}
                        </button>
                        <div class="block-info">
-                         <div class="block-title">${escapeHtml(b.title)}</div>
+                         ${
+                           isInlineEditing
+                             ? `<form class="inline-edit-form" data-block-id="${escapeHtml(b.id)}">
+                                  <input class="input" name="inlineTitle" value="${escapeHtml(b.title)}" required autofocus />
+                                  <button class="btn btn-primary btn-sm" type="submit">✓</button>
+                                  <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-inline-edit">✕</button>
+                                </form>`
+                             : `<div class="block-title" data-inline-dblclick="${escapeHtml(b.id)}" title="Clique para detalhes · Duplo clique para renomear">${escapeHtml(b.title)}</div>`
+                         }
                          <div class="block-meta">
                            ${renderCategoryPill(b.category)}
                            ${b.plannedMinutes ? `<span>Prev: ${b.plannedMinutes}m</span>` : ''}
@@ -202,6 +251,11 @@ function renderTodayView(state) {
                        </div>
                      </div>
                      <div class="block-actions">
+                       ${
+                         !isInlineEditing
+                           ? `<button class="icon-btn icon-btn-sm" data-action="start-inline-edit" data-id="${escapeHtml(b.id)}" title="Renomear rápido" aria-label="Renomear rápido">✎</button>`
+                           : ''
+                       }
                        ${
                          isActive
                            ? `<button class="btn btn-success btn-sm" data-action="finish-active">Finalizar</button>`
@@ -214,14 +268,31 @@ function renderTodayView(state) {
                        ? `<div class="block-details">
                             ${b.notes ? `<p class="muted" style="margin:0 0 8px">${escapeHtml(b.notes)}</p>` : ''}
                             ${linkedGoal ? `<p style="margin:0 0 8px">Meta vinculada: <strong>${escapeHtml(linkedGoal.title)}</strong></p>` : ''}
-                            <div class="block-details-actions">
-                              <div style="display:flex;gap:6px">
-                                <button class="icon-btn" data-action="move-up" data-id="${escapeHtml(b.id)}" ${idx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
-                                <button class="icon-btn" data-action="move-down" data-id="${escapeHtml(b.id)}" ${idx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
+
+                            <!-- Fast 1-tap duration & category edits -->
+                            <div class="chip-row">
+                              <span class="muted" style="font-size:0.74rem">Tempo:</span>
+                              <button class="quick-chip" data-action="adjust-min" data-id="${escapeHtml(b.id)}" data-delta="-15">-15m</button>
+                              <button class="quick-chip" data-action="adjust-min" data-id="${escapeHtml(b.id)}" data-delta="15">+15m</button>
+                              <button class="quick-chip" data-action="adjust-min" data-id="${escapeHtml(b.id)}" data-delta="30">+30m</button>
+                            </div>
+                            <div class="chip-row">
+                              <span class="muted" style="font-size:0.74rem">Categoria:</span>
+                              ${CATEGORIES.map(
+                                (c) =>
+                                  `<button class="quick-chip ${c.id === b.category ? 'active' : ''}" data-action="quick-cat" data-id="${escapeHtml(b.id)}" data-cat="${c.id}">${escapeHtml(c.label)}</button>`
+                              ).join('')}
+                            </div>
+
+                            <div class="block-details-actions" style="margin-top:12px">
+                              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                <button class="icon-btn icon-btn-sm" data-action="move-up" data-id="${escapeHtml(b.id)}" ${idx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
+                                <button class="icon-btn icon-btn-sm" data-action="move-down" data-id="${escapeHtml(b.id)}" ${idx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
                                 <button class="btn btn-ghost btn-sm" data-action="move-tomorrow" data-id="${escapeHtml(b.id)}" title="Mover para o dia seguinte">→ Amanhã</button>
+                                <button class="btn btn-ghost btn-sm" data-action="duplicate-block" data-id="${escapeHtml(b.id)}" title="Duplicar bloco">⧉</button>
                               </div>
                               <div style="display:flex;gap:6px">
-                                <button class="btn btn-ghost btn-sm" data-action="edit-block" data-id="${escapeHtml(b.id)}">Editar</button>
+                                <button class="btn btn-ghost btn-sm" data-action="edit-block" data-id="${escapeHtml(b.id)}">Detalhes</button>
                                 <button class="btn btn-danger-ghost btn-sm" data-action="delete-block" data-id="${escapeHtml(b.id)}">Excluir</button>
                               </div>
                             </div>
@@ -234,29 +305,15 @@ function renderTodayView(state) {
              .join('')}
          </div>`;
 
-  // Category breakdown for today
+  // Category breakdown for today (SVG Donut)
   const byCat = {};
   for (const log of todayLogs) {
     byCat[log.category] = (byCat[log.category] || 0) + (log.durationSeconds || 0);
   }
-  const catRows = Object.entries(byCat)
-    .sort((a, b) => b[1] - a[1])
-    .map(([catId, secs]) => {
-      const cat = getCategoryMeta(catId);
-      const pct = totalTodaySeconds > 0 ? Math.round((secs / totalTodaySeconds) * 100) : 0;
-      return `
-        <div style="margin-bottom:8px">
-          <div class="stat-row">
-            <span>${escapeHtml(cat.label)}</span>
-            <strong>${formatDurationCompact(secs)}</strong>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" style="width:${pct}%;background:${cat.color}"></div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
+  const todayDonutHtml =
+    totalTodaySeconds > 0
+      ? renderCategoryDonut(byCat, { size: 124, stroke: 15 })
+      : '<p class="muted" style="font-size:0.83rem;margin:0">Inicie um bloco para ver o gráfico do dia.</p>';
 
   // Compact active goals card (Progressive disclosure)
   const activeGoals = state.goals.filter((g) => {
@@ -320,10 +377,10 @@ function renderTodayView(state) {
     <div class="section-header">
       <h2>Fluxo do Dia</h2>
       <div style="display:flex;align-items:center;gap:8px">
-        <span class="muted" style="font-size:0.84rem">${doneCount}/${blocks.length} feitos</span>
         <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Importar blocos pendentes do dia anterior">↺ Pendentes de ontem</button>
       </div>
     </div>
+    ${kpiStripHtml}
     <div class="grid-today">
       <div>
         ${quickInlineHtml}
@@ -332,10 +389,10 @@ function renderTodayView(state) {
       <div style="display:flex;flex-direction:column;gap:14px">
         <div class="card">
           <div class="stat-row" style="margin-bottom:10px">
-            <h3 class="card-title" style="margin:0">Tempo registrado</h3>
+            <h3 class="card-title" style="margin:0">Distribuição de hoje</h3>
             <strong>${formatDurationCompact(totalTodaySeconds)}</strong>
           </div>
-          ${catRows || '<p class="muted" style="font-size:0.83rem;margin:0">Inicie um bloco para registrar tempo real.</p>'}
+          ${todayDonutHtml}
         </div>
         <div class="card">
           <div class="stat-row" style="margin-bottom:6px">
@@ -562,19 +619,27 @@ function renderInsightsView(state) {
       <button class="btn btn-sm ${insightsRange === 'all' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="all">Tudo</button>
     </div>
 
-    <div class="grid-today">
+    <div class="grid-cards" style="margin-bottom:16px">
       <div class="card">
-        <div class="stat-row" style="margin-bottom:12px">
-          <h3 class="card-title" style="margin:0">Tempo acumulado por categoria</h3>
-          <strong>${formatDurationCompact(totalSecs)}</strong>
+        <div class="stat-row" style="margin-bottom:10px">
+          <h3 class="card-title" style="margin:0">Atividade nos últimos 7 dias</h3>
+          <span class="muted" style="font-size:0.78rem">Tempo diário</span>
         </div>
-        ${catSummary || '<p class="muted" style="font-size:0.86rem">Sem dados no período.</p>'}
+        ${renderWeeklyBarChart(state.timeLogs, todayKey)}
       </div>
 
       <div class="card">
-        <h3 class="card-title">Registros recentes</h3>
-        ${logsList}
+        <div class="stat-row" style="margin-bottom:10px">
+          <h3 class="card-title" style="margin:0">Distribuição por categoria</h3>
+          <strong>${formatDurationCompact(totalSecs)}</strong>
+        </div>
+        ${renderCategoryDonut(byCat, { size: 138, stroke: 17 })}
       </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Registros recentes</h3>
+      ${logsList}
     </div>
   `;
 }
@@ -1075,6 +1140,10 @@ export function openSettingsModal(user, onSignOut) {
 
 export function setExpandedBlockId(id) {
   expandedBlockId = expandedBlockId === id ? null : id;
+}
+
+export function setInlineEditBlockId(id) {
+  inlineEditBlockId = id;
 }
 
 export function setExpandedTodayGoalId(id) {

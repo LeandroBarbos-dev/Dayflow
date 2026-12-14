@@ -24,6 +24,7 @@ import {
   openSettingsModal,
   closeModal,
   setExpandedBlockId,
+  setInlineEditBlockId,
   setExpandedTodayGoalId,
   setInsightsRange,
   createSubtaskFromInput
@@ -124,13 +125,40 @@ function bindGlobalEvents() {
     const id = target.dataset.id;
 
     if (action === 'toggle-expand') {
+      if (e.target.closest('.inline-edit-form')) return;
       setExpandedBlockId(id);
       renderCurrentView(store.state);
+    } else if (action === 'start-inline-edit') {
+      e.stopPropagation();
+      setInlineEditBlockId(id);
+      renderCurrentView(store.state);
+      document.querySelector('.inline-edit-form input[name="inlineTitle"]')?.select();
+    } else if (action === 'cancel-inline-edit') {
+      e.stopPropagation();
+      setInlineEditBlockId(null);
+      renderCurrentView(store.state);
+    } else if (action === 'adjust-min') {
+      const block = store.state.dayBlocks.find((b) => b.id === id);
+      if (block) {
+        const delta = Number(target.dataset.delta || 0);
+        const nextMin = Math.max(0, (Number(block.plannedMinutes) || 0) + delta);
+        await store.updateBlock(id, { plannedMinutes: nextMin });
+      }
+    } else if (action === 'quick-cat') {
+      const cat = target.dataset.cat;
+      if (cat) {
+        await store.updateBlock(id, { category: cat });
+      }
+    } else if (action === 'duplicate-block') {
+      await store.duplicateBlock(id);
+      showToast('Bloco duplicado!');
     } else if (action === 'toggle-today-goal') {
       setExpandedTodayGoalId(id);
       renderCurrentView(store.state);
     } else if (action === 'go-goals') {
       setCurrentView('goals');
+    } else if (action === 'go-insights') {
+      setCurrentView('insights');
     } else if (action === 'open-ai') {
       openAIModal();
     } else if (action === 'toggle-done') {
@@ -222,6 +250,18 @@ function bindGlobalEvents() {
       await store.addBlock({ title, category, plannedMinutes: 30 });
       e.target.reset();
       showToast('Bloco adicionado!');
+    } else if (e.target.classList.contains('inline-edit-form')) {
+      e.preventDefault();
+      const blockId = e.target.dataset.blockId;
+      const input = e.target.querySelector('input[name="inlineTitle"]');
+      const nextTitle = String(input?.value || '').trim();
+      setInlineEditBlockId(null);
+      if (blockId && nextTitle) {
+        await store.updateBlock(blockId, { title: nextTitle });
+        showToast('Título atualizado!');
+      } else {
+        renderCurrentView(store.state);
+      }
     } else if (e.target.classList.contains('add-subtask-form')) {
       e.preventDefault();
       const input = e.target.querySelector('input[name="subtaskTitle"]');
@@ -230,6 +270,55 @@ function bindGlobalEvents() {
         input.value = '';
       }
     }
+  });
+
+  // Double-click to inline rename block title
+  document.getElementById('view-container')?.addEventListener('dblclick', (e) => {
+    const titleEl = e.target.closest('[data-inline-dblclick]');
+    if (!titleEl) return;
+    e.stopPropagation();
+    setInlineEditBlockId(titleEl.dataset.inlineDblclick);
+    renderCurrentView(store.state);
+    document.querySelector('.inline-edit-form input[name="inlineTitle"]')?.select();
+  });
+
+  // Drag-and-drop reordering for day blocks
+  let draggedBlockId = null;
+  const viewContainer = document.getElementById('view-container');
+  viewContainer?.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.block-card[data-block-id]');
+    if (!card || e.target.closest('input, button, form')) {
+      e.preventDefault();
+      return;
+    }
+    draggedBlockId = card.dataset.blockId;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', draggedBlockId);
+  });
+  viewContainer?.addEventListener('dragover', (e) => {
+    const card = e.target.closest('.block-card[data-block-id]');
+    if (!card || !draggedBlockId || card.dataset.blockId === draggedBlockId) return;
+    e.preventDefault();
+    card.classList.add('is-drag-over');
+  });
+  viewContainer?.addEventListener('dragleave', (e) => {
+    const card = e.target.closest('.block-card[data-block-id]');
+    card?.classList.remove('is-drag-over');
+  });
+  viewContainer?.addEventListener('drop', async (e) => {
+    const card = e.target.closest('.block-card[data-block-id]');
+    if (!card || !draggedBlockId) return;
+    e.preventDefault();
+    card.classList.remove('is-drag-over');
+    const targetId = card.dataset.blockId;
+    if (targetId && targetId !== draggedBlockId) {
+      await store.reorderBlock(draggedBlockId, targetId);
+    }
+    draggedBlockId = null;
+  });
+  viewContainer?.addEventListener('dragend', () => {
+    draggedBlockId = null;
+    document.querySelectorAll('.block-card.is-drag-over').forEach((el) => el.classList.remove('is-drag-over'));
   });
 
   // Delegated modal events

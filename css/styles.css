@@ -289,7 +289,9 @@ html, body {
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
 
@@ -487,9 +489,20 @@ html, body {
 .block-card {
   background: var(--surface);
   border: 1px solid var(--border);
+  border-left: 3.5px solid var(--cat-color, var(--primary));
   border-radius: var(--radius-md);
   padding: 12px 14px;
-  transition: border-color 0.15s;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.12s;
+}
+
+.block-card:hover {
+  box-shadow: var(--shadow-md);
+}
+
+.block-card.is-drag-over {
+  border-color: var(--primary);
+  transform: translateY(-2px);
 }
 
 .block-card.is-active {
@@ -499,6 +512,251 @@ html, body {
 
 .block-card.is-done {
   opacity: 0.72;
+}
+
+.drag-handle {
+  color: var(--text-muted);
+  cursor: grab;
+  font-size: 0.9rem;
+  user-select: none;
+  padding: 2px 2px 2px 0;
+  opacity: 0.45;
+  display: none;
+}
+
+.block-card:hover .drag-handle {
+  opacity: 0.9;
+}
+
+/* KPI Bento Strip */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kpi-card.kpi-span-2 {
+  grid-column: span 2;
+}
+
+.kpi-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.kpi-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.2;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Progress Ring */
+.ring-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ring-label {
+  position: absolute;
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Donut Chart */
+.donut-layout {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.donut-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.donut-center {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.donut-total {
+  font-size: 0.92rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.donut-sub {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.donut-legend {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.donut-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.donut-name {
+  flex: 1;
+  font-weight: 500;
+}
+
+.donut-val {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* Weekly Bar Chart */
+.weekly-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  align-items: end;
+  padding-top: 6px;
+}
+
+.bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.bar-val {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bar-track {
+  width: 100%;
+  max-width: 34px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.bar-fill {
+  width: 100%;
+  border-radius: 8px 8px 4px 4px;
+  background: color-mix(in srgb, var(--primary) 55%, var(--surface-subtle));
+  transition: height 0.3s ease;
+}
+
+.bar-col.is-today .bar-fill {
+  background: linear-gradient(180deg, #6366f1, #4f46e5);
+}
+
+.bar-col.is-today .bar-day,
+.bar-col.is-today .bar-val {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.bar-day {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  text-transform: capitalize;
+}
+
+/* Fast Edit Chips & Inline Edit */
+.chip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.quick-chip {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.quick-chip:hover {
+  background: var(--surface-subtle);
+}
+
+.quick-chip.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.inline-edit-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.inline-edit-form .input {
+  padding: 5px 8px;
+  font-size: 0.88rem;
 }
 
 .block-main {
@@ -987,6 +1245,20 @@ html, body {
   .grid-today {
     grid-template-columns: 1.5fr 1fr;
     align-items: start;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .kpi-card.kpi-span-2 {
+    grid-column: span 1;
+  }
+
+  .drag-handle {
+    display: inline-flex;
+    align-items: center;
   }
 
   .grid-cards {
