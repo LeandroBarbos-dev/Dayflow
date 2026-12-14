@@ -14,6 +14,7 @@ import {
   cycleTheme,
   showToast,
   setCurrentView,
+  setToolsTab,
   setSearchQuery,
   renderCurrentView,
   updateActiveTimerDisplay,
@@ -21,6 +22,8 @@ import {
   openBlockModal,
   openRoutineModal,
   openGoalModal,
+  openWorkoutModal,
+  openNoteModal,
   openManualLogModal,
   openAIModal,
   openSettingsModal,
@@ -223,10 +226,58 @@ function bindGlobalEvents() {
       showToast('Bloco duplicado!');
     } else if (action === 'go-goals') {
       setCurrentView('goals');
-    } else if (action === 'go-insights') {
-      setCurrentView('insights');
+    } else if (action === 'open-tools-tab') {
+      setToolsTab(target.dataset.tab || 'workouts');
     } else if (action === 'open-ai') {
       openAIModal();
+    } else if (action === 'open-ai-direct') {
+      openAIModal('direct');
+    } else if (action === 'open-ai-bridge') {
+      openAIModal('bridge');
+    } else if (action === 'open-add-workout') {
+      openWorkoutModal();
+    } else if (action === 'edit-workout') {
+      const workout = store.state.workouts.find((w) => w.id === id);
+      if (workout) openWorkoutModal(workout);
+    } else if (action === 'delete-workout') {
+      await store.deleteWorkout(id);
+      showToast('Ficha de treino excluída.');
+    } else if (action === 'add-workout-to-day') {
+      const added = await store.addWorkoutToDay(id);
+      if (added) showToast(`Treino "${added.title}" adicionado ao dia!`);
+    } else if (action === 'add-workout-to-day-go') {
+      const added = await store.addWorkoutToDay(id);
+      setCurrentView('today');
+      if (added) showToast(`Treino "${added.title}" adicionado ao dia!`);
+    } else if (action === 'open-add-note') {
+      openNoteModal();
+    } else if (action === 'edit-note') {
+      const note = store.state.notes.find((n) => n.id === id);
+      if (note) openNoteModal(note);
+    } else if (action === 'delete-note') {
+      await store.deleteNote(id);
+      showToast('Nota excluída.');
+    } else if (action === 'ai-footnote-note') {
+      const note = store.state.notes.find((n) => n.id === id);
+      if (!note) return;
+      target.disabled = true;
+      const orig = target.textContent;
+      target.textContent = '...';
+      try {
+        const siblings = store.state.notes.filter((n) => n.id !== id).map((n) => n.title);
+        const footnote = await generateShortFootnote({
+          title: note.title,
+          notes: note.content,
+          siblings
+        });
+        await store.saveNote({ ...note, aiFootnote: footnote });
+        showToast('Nota de rodapé gerada!');
+      } catch (err) {
+        showToast(err?.message || 'Erro ao gerar resumo.', { isError: true });
+      } finally {
+        target.disabled = false;
+        target.textContent = orig;
+      }
     } else if (action === 'toggle-done') {
       e.stopPropagation();
       await store.toggleBlockDone(id);
@@ -299,6 +350,8 @@ function bindGlobalEvents() {
     const target = e.target;
     if (target.dataset.action === 'toggle-subtask') {
       await store.toggleGoalSubtask(target.dataset.goalId, target.dataset.subId);
+    } else if (target.dataset.action === 'toggle-block-ex') {
+      await store.toggleBlockExercise(target.dataset.blockId, target.dataset.exId);
     }
   });
 
@@ -408,12 +461,24 @@ function bindGlobalEvents() {
       if (rows.length > 1) {
         removeBtn.closest('.routine-block-row')?.remove();
       }
+      return;
+    }
+    const removeExBtn = e.target.closest('[data-action="remove-ex-row"]');
+    if (removeExBtn) {
+      const rows = document.querySelectorAll('.workout-ex-row');
+      if (rows.length > 1) {
+        removeExBtn.closest('.workout-ex-row')?.remove();
+      }
     }
   });
 
   document.getElementById('modal-body')?.addEventListener('submit', async (e) => {
     const form = e.target;
-    if (!['form-block', 'form-routine', 'form-goal', 'form-manual-log'].includes(form.id)) {
+    if (
+      !['form-block', 'form-routine', 'form-goal', 'form-workout', 'form-note', 'form-manual-log'].includes(
+        form.id
+      )
+    ) {
       return;
     }
     e.preventDefault();
@@ -433,23 +498,64 @@ function bindGlobalEvents() {
         category: String(fd.get('category') || 'projetos'),
         plannedMinutes: Number(fd.get('plannedMinutes') || 0),
         goalId: String(fd.get('goalId') || ''),
+        workoutId: String(fd.get('workoutId') || ''),
         notes: String(fd.get('notes') || ''),
         recurrence
       };
       if (editId) {
+        const nextStatus = String(fd.get('status') || '');
         await store.updateBlock(editId, {
           title: payload.title,
           category: payload.category,
           plannedMinutes: payload.plannedMinutes,
           goalId: payload.goalId,
+          workoutId: payload.workoutId,
           notes: payload.notes
         });
+        if (nextStatus) {
+          await store.setBlockStatus(editId, nextStatus);
+        }
         showToast('Bloco atualizado!');
       } else {
         await store.addBlock(payload);
         showToast(recurrence ? 'Bloco e recorrência adicionados!' : 'Bloco adicionado!');
       }
       closeModal();
+    } else if (form.id === 'form-workout') {
+      const editId = form.dataset.editId;
+      const rows = [...form.querySelectorAll('.workout-ex-row')];
+      const exercises = rows
+        .map((row) => ({
+          id: row.dataset.exId || undefined,
+          name: row.querySelector('[name="exName"]').value.trim(),
+          prescription: row.querySelector('[name="exPresc"]').value.trim(),
+          loadNote: row.querySelector('[name="exLoad"]').value.trim()
+        }))
+        .filter((ex) => ex.name);
+
+      await store.saveWorkout({
+        id: editId || undefined,
+        name: String(fd.get('name') || ''),
+        type: String(fd.get('type') || 'Treino'),
+        estimatedMinutes: Number(fd.get('estimatedMinutes') || 45),
+        notes: String(fd.get('notes') || ''),
+        exercises
+      });
+      closeModal();
+      showToast('Ficha de treino salva!');
+    } else if (form.id === 'form-note') {
+      const editId = form.dataset.editId;
+      const existing = editId ? store.state.notes.find((n) => n.id === editId) : null;
+      await store.saveNote({
+        id: editId || undefined,
+        createdAt: existing?.createdAt,
+        aiFootnote: existing?.aiFootnote || '',
+        title: String(fd.get('title') || ''),
+        category: String(fd.get('category') || 'outros'),
+        content: String(fd.get('content') || '')
+      });
+      closeModal();
+      showToast('Nota salva!');
     } else if (form.id === 'form-routine') {
       const editId = form.dataset.editId;
       const rows = [...form.querySelectorAll('.routine-block-row')];

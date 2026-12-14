@@ -1,14 +1,12 @@
 import { store } from './store.js';
 import {
   CATEGORIES,
-  WEEKDAYS,
   getCategoryMeta,
   getStatusMeta,
   formatDateLabel,
   formatDurationCompact,
   formatTimerClock,
   formatTimeHM,
-  timestampToInputHM,
   formatRecurrenceLabel,
   getLocalDateKey,
   escapeHtml,
@@ -25,16 +23,41 @@ import {
 } from './ai-service.js';
 import { isUidLocked } from './firebase-service.js';
 import { renderProgressRing, renderCategoryDonut, renderWeeklyBarChart } from './charts.js';
+import {
+  openModal,
+  closeModal,
+  openBlockModal,
+  openRoutineModal,
+  openGoalModal,
+  openWorkoutModal,
+  openNoteModal,
+  openManualLogModal
+} from './forms.js';
+
+export {
+  openModal,
+  closeModal,
+  openBlockModal,
+  openRoutineModal,
+  openGoalModal,
+  openWorkoutModal,
+  openNoteModal,
+  openManualLogModal
+};
 
 let currentView = 'today';
+let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'ai'
 let expandedBlockId = null;
 let inlineEditBlockId = null;
 let insightsRange = '7d'; // 'today' | '7d' | 'all'
 let pendingAIPlan = null;
+
 const searchQueries = {
   today: '',
   routines: '',
   goals: '',
+  workouts: '',
+  notes: '',
   insights: ''
 };
 
@@ -83,19 +106,31 @@ export function setCurrentView(view) {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === view);
   });
+
+  if (store.state.preferences?.viewMode === 'scroll') {
+    const target = document.getElementById(`sec-${view}`);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+  }
   renderCurrentView(store.state);
 }
 
-export function getCurrentView() {
-  return currentView;
+export function setToolsTab(tab) {
+  currentToolsTab = tab;
+  currentView = 'tools';
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === 'tools');
+  });
+  renderCurrentView(store.state);
+  if (store.state.preferences?.viewMode === 'scroll') {
+    document.getElementById('sec-tools')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 export function setSearchQuery(view, value) {
   searchQueries[view] = String(value || '');
-}
-
-export function getSearchQuery(view = currentView) {
-  return searchQueries[view] || '';
 }
 
 function matchesQuery(query, ...fields) {
@@ -170,19 +205,29 @@ export function renderCurrentView(state) {
   const container = document.getElementById('view-container');
   if (!container) return;
 
-  // Preserve search focus & caret if user is typing in search bar
   const activeEl = document.activeElement;
   const focusedSearchView = activeEl?.dataset?.searchView || null;
   const caretPos = focusedSearchView ? activeEl.selectionStart : null;
 
-  if (currentView === 'today') {
-    container.innerHTML = renderTodayView(state);
-  } else if (currentView === 'routines') {
-    container.innerHTML = renderRoutinesView(state);
-  } else if (currentView === 'goals') {
-    container.innerHTML = renderGoalsView(state);
-  } else if (currentView === 'insights') {
-    container.innerHTML = renderInsightsView(state);
+  const isScrollMode = state.preferences?.viewMode === 'scroll';
+
+  if (isScrollMode) {
+    container.innerHTML = `
+      <section id="sec-today" class="scroll-section">${renderTodayView(state)}</section>
+      <section id="sec-goals" class="scroll-section">${renderGoalsView(state)}</section>
+      <section id="sec-routines" class="scroll-section">${renderRoutinesView(state)}</section>
+      <section id="sec-tools" class="scroll-section">${renderToolsHub(state)}</section>
+    `;
+  } else {
+    if (currentView === 'today') {
+      container.innerHTML = renderTodayView(state);
+    } else if (currentView === 'goals') {
+      container.innerHTML = renderGoalsView(state);
+    } else if (currentView === 'routines') {
+      container.innerHTML = renderRoutinesView(state);
+    } else if (currentView === 'tools') {
+      container.innerHTML = renderToolsHub(state);
+    }
   }
 
   if (focusedSearchView) {
@@ -208,12 +253,8 @@ function renderCategoryPill(categoryId) {
 }
 
 function renderStatusBadge(status) {
-  if (status === 'postponed') {
-    return `<span class="status-pill status-postponed">↷ Postergado</span>`;
-  }
-  if (status === 'cancelled') {
-    return `<span class="status-pill status-cancelled">✕ Cancelado</span>`;
-  }
+  if (status === 'postponed') return `<span class="status-pill status-postponed">↷ Postergado</span>`;
+  if (status === 'cancelled') return `<span class="status-pill status-cancelled">✕ Cancelado</span>`;
   return '';
 }
 
@@ -223,25 +264,26 @@ function categoryOptions(selected) {
   ).join('');
 }
 
+/* 1. TODAY VIEW (Minimalist Execution) */
 function renderTodayView(state) {
   const blocks = state.dayBlocks;
   const query = searchQueries.today;
   const filteredBlocks = blocks.filter((b) => {
     const cat = getCategoryMeta(b.category);
     const st = getStatusMeta(b.status);
-    return matchesQuery(query, b.title, b.notes, b.aiFootnote, b.plannedMinutes, cat.label, st.label);
+    const linkedWorkout = b.workoutId ? state.workouts.find((w) => w.id === b.workoutId) : null;
+    const exNames = linkedWorkout ? (linkedWorkout.exercises || []).map((e) => e.name) : [];
+    return matchesQuery(query, b.title, b.notes, b.aiFootnote, b.plannedMinutes, cat.label, st.label, exNames);
   });
 
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
 
-  // Exclude intentionally cancelled blocks from completion denominator
   const activeScopeBlocks = blocks.filter((b) => b.status !== 'cancelled');
   const doneCount = activeScopeBlocks.filter((b) => b.status === 'done').length;
   const postponedCount = blocks.filter((b) => b.status === 'postponed').length;
   const completionPct = activeScopeBlocks.length > 0 ? Math.round((doneCount / activeScopeBlocks.length) * 100) : 0;
 
-  // Compact minimalist summary strip (details/charts stay in Resumo!)
   const summaryBarHtml = `
     <div class="day-summary-bar">
       <div class="day-summary-metrics">
@@ -251,13 +293,12 @@ function renderTodayView(state) {
         ${postponedCount > 0 ? `<span class="muted">${postponedCount} postergado(s)</span>` : ''}
       </div>
       <div style="display:flex;gap:6px">
-        <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Trazer blocos pendentes ou postergados de ontem">↺ Ontem</button>
-        <button class="btn btn-ghost btn-sm" data-action="go-insights">Resumo ›</button>
+        <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Trazer pendentes/postergados de ontem">↺ Ontem</button>
+        <button class="btn btn-ghost btn-sm" data-action="open-tools-tab" data-tab="insights">Resumo ›</button>
       </div>
     </div>
   `;
 
-  // Due recurring blocks banner for this weekday
   const dueRecurring = store.getDueRecurringBlocks(state.selectedDate);
   const recurringBannerHtml =
     dueRecurring.length > 0
@@ -306,7 +347,9 @@ function renderTodayView(state) {
                const isInlineEditing = inlineEditBlockId === b.id;
                const loggedSec = getBlockLoggedSecondsToday(state, b.id);
                const linkedGoal = b.goalId ? state.goals.find((g) => g.id === b.goalId) : null;
+               const linkedWorkout = b.workoutId ? state.workouts.find((w) => w.id === b.workoutId) : null;
                const catMeta = getCategoryMeta(b.category);
+
                const cardStateClass = isActive
                  ? 'is-active'
                  : isDone
@@ -319,12 +362,53 @@ function renderTodayView(state) {
 
                const footnoteText = b.aiFootnote || (b.notes && !isExpanded ? b.notes : '');
 
+               // Workout progress badge if linked
+               let workoutBadgeHtml = '';
+               let workoutChecklistHtml = '';
+               if (linkedWorkout) {
+                 const exercises = linkedWorkout.exercises || [];
+                 const progress = b.exerciseProgress || {};
+                 const exDone = exercises.filter((ex) => progress[ex.id]).length;
+                 workoutBadgeHtml = `<span class="workout-pill">Ficha ${exDone}/${exercises.length}</span>`;
+
+                 if (isExpanded) {
+                   workoutChecklistHtml = `
+                     <div class="workout-checklist">
+                       <div class="workout-checklist-header">
+                         <span>Ficha: ${escapeHtml(linkedWorkout.name)} (${exDone}/${exercises.length})</span>
+                         <button type="button" class="link-btn" data-action="edit-workout" data-id="${escapeHtml(linkedWorkout.id)}">Editar ficha</button>
+                       </div>
+                       ${
+                         exercises.length === 0
+                           ? `<p class="muted" style="font-size:0.78rem;margin:0">Nenhum exercício nesta ficha ainda.</p>`
+                           : exercises
+                               .map((ex) => {
+                                 const checked = Boolean(progress[ex.id]);
+                                 return `
+                                   <label class="workout-ex-item ${checked ? 'done' : ''}" style="cursor:pointer">
+                                     <span style="display:flex;align-items:center;gap:8px">
+                                       <input type="checkbox" ${checked ? 'checked' : ''} data-action="toggle-block-ex" data-block-id="${escapeHtml(b.id)}" data-ex-id="${escapeHtml(ex.id)}" />
+                                       <strong>${escapeHtml(ex.name)}</strong>
+                                     </span>
+                                     <span class="muted" style="font-size:0.76rem;text-align:right">
+                                       ${escapeHtml(ex.prescription)}${ex.loadNote ? ` · ${escapeHtml(ex.loadNote)}` : ''}
+                                     </span>
+                                   </label>
+                                 `;
+                               })
+                               .join('')
+                       }
+                     </div>
+                   `;
+                 }
+               }
+
                return `
                  <div class="block-card ${cardStateClass}" style="--cat-color:${catMeta.color}" data-block-id="${escapeHtml(b.id)}" draggable="true">
                    <div class="block-main">
                      <span class="drag-handle" title="Arraste para reordenar" aria-hidden="true">⋮⋮</span>
                      <div class="block-left" data-action="toggle-expand" data-id="${escapeHtml(b.id)}">
-                       <button class="check-circle ${isDone ? 'checked' : ''}" data-action="toggle-done" data-id="${escapeHtml(b.id)}" aria-label="Marcar como concluído">
+                       <button class="check-circle ${isDone ? 'checked' : ''}" data-action="toggle-done" data-id="${escapeHtml(b.id)}" aria-label="Concluir">
                          ${isDone ? '✓' : ''}
                        </button>
                        <div class="block-info">
@@ -335,7 +419,7 @@ function renderTodayView(state) {
                                   <button class="btn btn-primary btn-sm" type="submit">✓</button>
                                   <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-inline-edit">✕</button>
                                 </form>`
-                             : `<div class="block-title" data-inline-dblclick="${escapeHtml(b.id)}" title="Clique para detalhes · Duplo clique para renomear">${escapeHtml(b.title)}</div>`
+                             : `<div class="block-title" data-inline-dblclick="${escapeHtml(b.id)}" title="Clique para expandir · Duplo clique para renomear">${escapeHtml(b.title)}</div>`
                          }
                          ${
                            footnoteText && !isInlineEditing
@@ -344,6 +428,7 @@ function renderTodayView(state) {
                          }
                          <div class="block-meta">
                            ${renderCategoryPill(b.category)}
+                           ${workoutBadgeHtml}
                            ${renderStatusBadge(b.status)}
                            ${b.plannedMinutes ? `<span>Prev: ${b.plannedMinutes}m</span>` : ''}
                            ${loggedSec > 0 ? `<span>Real: <strong>${formatDurationCompact(loggedSec)}</strong></span>` : ''}
@@ -369,9 +454,9 @@ function renderTodayView(state) {
                    ${
                      isExpanded
                        ? `<div class="block-details">
+                            ${workoutChecklistHtml}
                             ${linkedGoal ? `<p style="margin:0 0 8px;font-size:0.8rem">Meta vinculada: <strong>${escapeHtml(linkedGoal.title)}</strong></p>` : ''}
 
-                            <!-- 3 clear task states -->
                             <div class="chip-row" style="margin-top:0">
                               <span class="muted" style="font-size:0.74rem">Estado:</span>
                               <button class="quick-chip ${b.status === 'pending' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="pending">○ Pendente</button>
@@ -380,10 +465,9 @@ function renderTodayView(state) {
                               <button class="quick-chip ${b.status === 'cancelled' ? 'active' : ''}" data-action="set-status" data-id="${escapeHtml(b.id)}" data-status="cancelled">✕ Cancelado</button>
                             </div>
 
-                            <!-- Inline quick note inside the block -->
                             <form class="inline-note-form" data-block-id="${escapeHtml(b.id)}">
-                              <input class="input" name="noteText" value="${escapeHtml(b.notes || '')}" placeholder="Nota rápida (ex: treino 3x10 60kg, detalhe do sprint)..." />
-                              <button class="btn btn-ghost btn-sm" type="submit">Salvar nota</button>
+                              <input class="input" name="noteText" value="${escapeHtml(b.notes || '')}" placeholder="Nota rápida do bloco..." />
+                              <button class="btn btn-ghost btn-sm" type="submit">Salvar</button>
                               ${
                                 b.notes
                                   ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ai-footnote-block" data-id="${escapeHtml(b.id)}" title="Gerar resumo curto (nota de rodapé) com IA">✦ Resumo</button>`
@@ -391,7 +475,6 @@ function renderTodayView(state) {
                               }
                             </form>
 
-                            <!-- Fast 1-tap duration & category edits -->
                             <div class="chip-row">
                               <span class="muted" style="font-size:0.74rem">Tempo:</span>
                               <button class="quick-chip" data-action="adjust-min" data-id="${escapeHtml(b.id)}" data-delta="-15">-15m</button>
@@ -410,7 +493,7 @@ function renderTodayView(state) {
                               <div style="display:flex;gap:6px;flex-wrap:wrap">
                                 <button class="icon-btn icon-btn-sm" data-action="move-up" data-id="${escapeHtml(b.id)}" ${realIdx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
                                 <button class="icon-btn icon-btn-sm" data-action="move-down" data-id="${escapeHtml(b.id)}" ${realIdx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
-                                <button class="btn btn-ghost btn-sm" data-action="postpone-tomorrow" data-id="${escapeHtml(b.id)}" title="Marcar como postergado hoje e agendar para amanhã">↷ Adiar p/ amanhã</button>
+                                <button class="btn btn-ghost btn-sm" data-action="postpone-tomorrow" data-id="${escapeHtml(b.id)}" title="Marcar postergado hoje e agendar amanhã">↷ Amanhã</button>
                                 <button class="btn btn-ghost btn-sm" data-action="duplicate-block" data-id="${escapeHtml(b.id)}" title="Duplicar bloco">⧉</button>
                               </div>
                               <div style="display:flex;gap:6px">
@@ -437,12 +520,30 @@ function renderTodayView(state) {
              )
              .join('')}
          </div>`
-      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos em Rotinas para montar o dia com 1 toque.</p>`;
+      : `<p class="muted" style="font-size:0.82rem;margin:6px 0 0">Crie modelos em Rotinas para preencher o dia com 1 toque.</p>`;
+
+  const workoutsQuick =
+    state.workouts.length > 0
+      ? `<div class="card">
+           <div class="stat-row" style="margin-bottom:4px">
+             <h3 class="card-title" style="margin:0">Adicionar treino ao dia</h3>
+             <button class="link-btn" data-action="open-tools-tab" data-tab="workouts">Fichas ›</button>
+           </div>
+           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+             ${state.workouts
+               .map(
+                 (w) =>
+                   `<button class="btn btn-ghost btn-sm" data-action="add-workout-to-day" data-id="${escapeHtml(w.id)}">+ ${escapeHtml(w.name)}</button>`
+               )
+               .join('')}
+           </div>
+         </div>`
+      : '';
 
   return `
     <div class="section-header">
       <h2>Execução do Dia</h2>
-      <button class="btn btn-ghost btn-sm" data-action="go-goals">Metas & Sprints ›</button>
+      <button class="btn btn-ghost btn-sm" data-action="open-tools-tab" data-tab="workouts">⊞ Ferramentas ›</button>
     </div>
     ${summaryBarHtml}
     ${recurringBannerHtml}
@@ -460,115 +561,13 @@ function renderTodayView(state) {
           </div>
           ${routinesQuick}
         </div>
+        ${workoutsQuick}
       </div>
     </div>
   `;
 }
 
-function renderRoutinesView(state) {
-  const query = searchQueries.routines;
-  const filteredRoutines = state.routines.filter((r) =>
-    matchesQuery(
-      query,
-      r.name,
-      r.description,
-      (r.blocks || []).map((b) => `${b.title} ${b.plannedMinutes}`)
-    )
-  );
-  const filteredRecurring = state.recurringBlocks.filter((r) =>
-    matchesQuery(query, r.title, r.notes, r.plannedMinutes, formatRecurrenceLabel(r.recurrence))
-  );
-
-  const cards =
-    filteredRoutines.length === 0
-      ? `<div class="empty-state">
-           <p>${query ? `Nenhuma rotina encontrada para "${escapeHtml(query)}".` : 'Nenhuma rotina flexível cadastrada ainda.'}</p>
-           ${
-             !query
-               ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-                    <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
-                    <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Criar com IA</button>
-                  </div>`
-               : ''
-           }
-         </div>`
-      : `<div class="grid-cards">
-           ${filteredRoutines
-             .map((r) => {
-               const totalMin = (r.blocks || []).reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
-               return `
-                 <div class="card">
-                   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-                     <div>
-                       <h3 class="card-title">${escapeHtml(r.name)}</h3>
-                       ${r.description ? `<p class="muted" style="font-size:0.82rem;margin:0 0 8px">${escapeHtml(r.description)}</p>` : ''}
-                     </div>
-                     <span class="muted" style="font-size:0.78rem">${(r.blocks || []).length} blocos · ${totalMin}m</span>
-                   </div>
-                   <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px">
-                     ${(r.blocks || [])
-                       .map((b) => `<span class="cat-pill" style="background:var(--surface-subtle);color:var(--text)">${escapeHtml(b.title)}</span>`)
-                       .join('')}
-                   </div>
-                   <div style="display:flex;justify-content:space-between;gap:8px">
-                     <button class="btn btn-primary btn-sm" data-action="apply-routine-go" data-id="${escapeHtml(r.id)}">Aplicar hoje</button>
-                     <div style="display:flex;gap:6px">
-                       <button class="btn btn-ghost btn-sm" data-action="edit-routine" data-id="${escapeHtml(r.id)}">Editar</button>
-                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-routine" data-id="${escapeHtml(r.id)}">Excluir</button>
-                     </div>
-                   </div>
-                 </div>
-               `;
-             })
-             .join('')}
-         </div>`;
-
-  const recurringSection = `
-    <div style="margin-top:22px">
-      <div class="section-header" style="margin-bottom:10px">
-        <h3 style="margin:0;font-size:1rem">Blocos Recorrentes (por dia da semana)</h3>
-        <button class="btn btn-ghost btn-sm" data-action="open-add-block">+ Novo bloco recorrente</button>
-      </div>
-      ${
-        filteredRecurring.length === 0
-          ? `<p class="muted" style="font-size:0.84rem">Nenhum bloco recorrente cadastrado. Ao criar um bloco em "+ Bloco", escolha a recorrência por dia da semana.</p>`
-          : `<div class="grid-cards">
-               ${filteredRecurring
-                 .map(
-                   (r) => `
-                     <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-                       <div>
-                         <div style="font-weight:600;font-size:0.92rem">${escapeHtml(r.title)}</div>
-                         <div class="block-meta">
-                           ${renderCategoryPill(r.category)}
-                           <span>${escapeHtml(formatRecurrenceLabel(r.recurrence))}</span>
-                           ${r.plannedMinutes ? `<span>${r.plannedMinutes}m</span>` : ''}
-                         </div>
-                       </div>
-                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-recurring" data-id="${escapeHtml(r.id)}">Excluir</button>
-                     </div>
-                   `
-                 )
-                 .join('')}
-             </div>`
-      }
-    </div>
-  `;
-
-  return `
-    <div class="section-header">
-      <h2>Rotinas Flexíveis</h2>
-      <div style="display:flex;gap:6px">
-        <button class="btn btn-ai btn-sm" data-action="open-ai">✦ IA</button>
-        <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Nova rotina</button>
-      </div>
-    </div>
-    ${renderSearchBar('routines', 'Buscar rotinas, blocos ou recorrências...')}
-    ${cards}
-    ${recurringSection}
-  `;
-}
-
+/* 2. GOALS & SPRINTS VIEW */
 function renderGoalsView(state) {
   const query = searchQueries.goals;
   const filteredGoals = state.goals.filter((g) => {
@@ -682,7 +681,261 @@ function renderGoalsView(state) {
   `;
 }
 
-function renderInsightsView(state) {
+/* 3. ROUTINES & RECURRING VIEW */
+function renderRoutinesView(state) {
+  const query = searchQueries.routines;
+  const filteredRoutines = state.routines.filter((r) =>
+    matchesQuery(
+      query,
+      r.name,
+      r.description,
+      (r.blocks || []).map((b) => `${b.title} ${b.plannedMinutes}`)
+    )
+  );
+  const filteredRecurring = state.recurringBlocks.filter((r) =>
+    matchesQuery(query, r.title, r.notes, r.plannedMinutes, formatRecurrenceLabel(r.recurrence))
+  );
+
+  const cards =
+    filteredRoutines.length === 0
+      ? `<div class="empty-state">
+           <p>${query ? `Nenhuma rotina encontrada para "${escapeHtml(query)}".` : 'Nenhuma rotina flexível cadastrada ainda.'}</p>
+           ${
+             !query
+               ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Criar primeira rotina</button>
+                    <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Criar com IA</button>
+                  </div>`
+               : ''
+           }
+         </div>`
+      : `<div class="grid-cards">
+           ${filteredRoutines
+             .map((r) => {
+               const totalMin = (r.blocks || []).reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
+               return `
+                 <div class="card">
+                   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                     <div>
+                       <h3 class="card-title">${escapeHtml(r.name)}</h3>
+                       ${r.description ? `<p class="muted" style="font-size:0.82rem;margin:0 0 8px">${escapeHtml(r.description)}</p>` : ''}
+                     </div>
+                     <span class="muted" style="font-size:0.78rem">${(r.blocks || []).length} blocos · ${totalMin}m</span>
+                   </div>
+                   <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px">
+                     ${(r.blocks || [])
+                       .map((b) => `<span class="cat-pill" style="background:var(--surface-subtle);color:var(--text)">${escapeHtml(b.title)}</span>`)
+                       .join('')}
+                   </div>
+                   <div style="display:flex;justify-content:space-between;gap:8px">
+                     <button class="btn btn-primary btn-sm" data-action="apply-routine-go" data-id="${escapeHtml(r.id)}">Aplicar hoje</button>
+                     <div style="display:flex;gap:6px">
+                       <button class="btn btn-ghost btn-sm" data-action="edit-routine" data-id="${escapeHtml(r.id)}">Editar</button>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-routine" data-id="${escapeHtml(r.id)}">Excluir</button>
+                     </div>
+                   </div>
+                 </div>
+               `;
+             })
+             .join('')}
+         </div>`;
+
+  const recurringSection = `
+    <div style="margin-top:20px">
+      <div class="section-header" style="margin-bottom:10px">
+        <h3 style="margin:0;font-size:1rem">Blocos Recorrentes (por dia da semana)</h3>
+        <button class="btn btn-ghost btn-sm" data-action="open-add-block">+ Novo bloco recorrente</button>
+      </div>
+      ${
+        filteredRecurring.length === 0
+          ? `<p class="muted" style="font-size:0.84rem">Nenhum bloco recorrente cadastrado. Em "+ Bloco", escolha a recorrência por dia da semana.</p>`
+          : `<div class="grid-cards">
+               ${filteredRecurring
+                 .map(
+                   (r) => `
+                     <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                       <div>
+                         <div style="font-weight:600;font-size:0.92rem">${escapeHtml(r.title)}</div>
+                         <div class="block-meta">
+                           ${renderCategoryPill(r.category)}
+                           <span>${escapeHtml(formatRecurrenceLabel(r.recurrence))}</span>
+                           ${r.plannedMinutes ? `<span>${r.plannedMinutes}m</span>` : ''}
+                         </div>
+                       </div>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-recurring" data-id="${escapeHtml(r.id)}">Excluir</button>
+                     </div>
+                   `
+                 )
+                 .join('')}
+             </div>`
+      }
+    </div>
+  `;
+
+  return `
+    <div class="section-header">
+      <h2>Rotinas Flexíveis</h2>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-ai btn-sm" data-action="open-ai">✦ IA</button>
+        <button class="btn btn-primary btn-sm" data-action="open-add-routine">+ Nova rotina</button>
+      </div>
+    </div>
+    ${renderSearchBar('routines', 'Buscar rotinas, blocos ou recorrências...')}
+    ${cards}
+    ${recurringSection}
+  `;
+}
+
+/* 4. FERRAMENTAS HUB (Workouts, Notes, Insights, AI) */
+function renderToolsHub(state) {
+  let contentHtml = '';
+  if (currentToolsTab === 'workouts') {
+    contentHtml = renderWorkoutsTool(state);
+  } else if (currentToolsTab === 'notes') {
+    contentHtml = renderNotesTool(state);
+  } else if (currentToolsTab === 'insights') {
+    contentHtml = renderInsightsTool(state);
+  } else if (currentToolsTab === 'ai') {
+    contentHtml = renderAIToolCard();
+  }
+
+  return `
+    <div class="section-header">
+      <h2>Ferramentas</h2>
+      <span class="muted" style="font-size:0.82rem">Recursos avançados isolados do fluxo diário</span>
+    </div>
+    <div class="tools-subnav" role="tablist">
+      <button class="tools-tab ${currentToolsTab === 'workouts' ? 'active' : ''}" data-action="open-tools-tab" data-tab="workouts">Treinos</button>
+      <button class="tools-tab ${currentToolsTab === 'notes' ? 'active' : ''}" data-action="open-tools-tab" data-tab="notes">Notas</button>
+      <button class="tools-tab ${currentToolsTab === 'insights' ? 'active' : ''}" data-action="open-tools-tab" data-tab="insights">Resumo</button>
+      <button class="tools-tab ${currentToolsTab === 'ai' ? 'active' : ''}" data-action="open-tools-tab" data-tab="ai">✦ IA</button>
+    </div>
+    ${contentHtml}
+  `;
+}
+
+function renderWorkoutsTool(state) {
+  const query = searchQueries.workouts;
+  const filtered = state.workouts.filter((w) =>
+    matchesQuery(
+      query,
+      w.name,
+      w.type,
+      w.notes,
+      (w.exercises || []).map((e) => `${e.name} ${e.prescription} ${e.loadNote}`)
+    )
+  );
+
+  const cards =
+    filtered.length === 0
+      ? `<div class="empty-state">
+           <p>${query ? `Nenhuma ficha encontrada para "${escapeHtml(query)}".` : 'Nenhuma ficha de treino criada ainda.'}</p>
+           ${!query ? `<button class="btn btn-primary btn-sm" data-action="open-add-workout">+ Criar primeira ficha</button>` : ''}
+         </div>`
+      : `<div class="grid-cards">
+           ${filtered
+             .map((w) => {
+               const exercises = w.exercises || [];
+               return `
+                 <div class="card">
+                   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
+                     <div>
+                       <h3 class="card-title">${escapeHtml(w.name)}</h3>
+                       <div class="block-meta">
+                         <span class="workout-pill">${escapeHtml(w.type || 'Treino')}</span>
+                         <span>${exercises.length} exercício(s)</span>
+                         <span>~${w.estimatedMinutes || 45}m</span>
+                       </div>
+                     </div>
+                   </div>
+                   ${w.notes ? `<p class="muted" style="font-size:0.8rem;margin:0 0 8px">${escapeHtml(w.notes)}</p>` : ''}
+                   <div class="workout-checklist" style="margin-bottom:12px">
+                     ${
+                       exercises.length === 0
+                         ? `<p class="muted" style="font-size:0.78rem;margin:0">Sem sub-exercícios cadastrados.</p>`
+                         : exercises
+                             .map(
+                               (ex) => `
+                                 <div class="workout-ex-item">
+                                   <span><strong>${escapeHtml(ex.name)}</strong></span>
+                                   <span class="muted" style="font-size:0.76rem">${escapeHtml(ex.prescription)}${ex.loadNote ? ` · ${escapeHtml(ex.loadNote)}` : ''}</span>
+                                 </div>
+                               `
+                             )
+                             .join('')
+                     }
+                   </div>
+                   <div style="display:flex;justify-content:space-between;gap:8px">
+                     <button class="btn btn-primary btn-sm" data-action="add-workout-to-day-go" data-id="${escapeHtml(w.id)}">+ Adicionar ao dia</button>
+                     <div style="display:flex;gap:6px">
+                       <button class="btn btn-ghost btn-sm" data-action="edit-workout" data-id="${escapeHtml(w.id)}">Editar</button>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-workout" data-id="${escapeHtml(w.id)}">Excluir</button>
+                     </div>
+                   </div>
+                 </div>
+               `;
+             })
+             .join('')}
+         </div>`;
+
+  return `
+    <div class="section-header" style="margin-bottom:10px">
+      <h3 style="margin:0;font-size:1.02rem">Fichas de Treino (Macro-Bloco + Sub-Exercícios)</h3>
+      <button class="btn btn-primary btn-sm" data-action="open-add-workout">+ Nova ficha</button>
+    </div>
+    ${renderSearchBar('workouts', 'Buscar fichas, exercícios ou cargas (ex: 60kg, supino)...')}
+    ${cards}
+  `;
+}
+
+function renderNotesTool(state) {
+  const query = searchQueries.notes;
+  const filtered = state.notes.filter((n) => {
+    const cat = getCategoryMeta(n.category);
+    return matchesQuery(query, n.title, n.content, n.aiFootnote, cat.label);
+  });
+
+  const cards =
+    filtered.length === 0
+      ? `<div class="empty-state">
+           <p>${query ? `Nenhuma nota encontrada para "${escapeHtml(query)}".` : 'Nenhuma nota registrada ainda.'}</p>
+           ${!query ? `<button class="btn btn-primary btn-sm" data-action="open-add-note">+ Criar primeira nota</button>` : ''}
+         </div>`
+      : `<div class="grid-cards">
+           ${filtered
+             .map(
+               (n) => `
+                 <div class="card">
+                   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                     <h3 class="card-title" style="margin:0">${escapeHtml(n.title)}</h3>
+                     ${renderCategoryPill(n.category)}
+                   </div>
+                   ${n.aiFootnote ? `<div class="block-footnote" style="margin-top:6px">✦ ${escapeHtml(n.aiFootnote)}</div>` : ''}
+                   <p class="note-content-preview">${escapeHtml(n.content)}</p>
+                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+                     <button class="btn btn-ghost btn-sm" data-action="ai-footnote-note" data-id="${escapeHtml(n.id)}" title="Gerar resumo curto (nota de rodapé) com IA">✦ Resumo</button>
+                     <div style="display:flex;gap:6px">
+                       <button class="btn btn-ghost btn-sm" data-action="edit-note" data-id="${escapeHtml(n.id)}">Editar</button>
+                       <button class="btn btn-danger-ghost btn-sm" data-action="delete-note" data-id="${escapeHtml(n.id)}">Excluir</button>
+                     </div>
+                   </div>
+                 </div>
+               `
+             )
+             .join('')}
+         </div>`;
+
+  return `
+    <div class="section-header" style="margin-bottom:10px">
+      <h3 style="margin:0;font-size:1.02rem">Notas Rápidas & Referências</h3>
+      <button class="btn btn-primary btn-sm" data-action="open-add-note">+ Nova nota</button>
+    </div>
+    ${renderSearchBar('notes', 'Buscar notas por palavra-chave ou número...')}
+    ${cards}
+  `;
+}
+
+function renderInsightsTool(state) {
   const todayKey = getLocalDateKey();
   const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const query = searchQueries.insights;
@@ -722,8 +975,8 @@ function renderInsightsView(state) {
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                   <strong>${formatDurationCompact(l.durationSeconds)}</strong>
-                  <button class="link-btn" data-action="edit-log" data-id="${escapeHtml(l.id)}" title="Editar registro">Editar</button>
-                  <button class="link-btn" data-action="delete-log" data-id="${escapeHtml(l.id)}" title="Excluir registro">✕</button>
+                  <button class="link-btn" data-action="edit-log" data-id="${escapeHtml(l.id)}">Editar</button>
+                  <button class="link-btn" data-action="delete-log" data-id="${escapeHtml(l.id)}">✕</button>
                 </div>
               </div>
             `
@@ -731,17 +984,13 @@ function renderInsightsView(state) {
           .join('');
 
   return `
-    <div class="section-header">
-      <h2>Resumo & Histórico</h2>
+    <div class="section-header" style="margin-bottom:10px">
       <div style="display:flex;gap:6px">
-        <button class="btn btn-ghost btn-sm" data-action="open-manual-log">+ Registro manual</button>
+        <button class="btn btn-sm ${insightsRange === 'today' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="today">Hoje</button>
+        <button class="btn btn-sm ${insightsRange === '7d' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="7d">7 dias</button>
+        <button class="btn btn-sm ${insightsRange === 'all' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="all">Tudo</button>
       </div>
-    </div>
-
-    <div style="display:flex;gap:6px;margin-bottom:14px">
-      <button class="btn btn-sm ${insightsRange === 'today' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="today">Hoje</button>
-      <button class="btn btn-sm ${insightsRange === '7d' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="7d">7 dias</button>
-      <button class="btn btn-sm ${insightsRange === 'all' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="all">Tudo</button>
+      <button class="btn btn-ghost btn-sm" data-action="open-manual-log">+ Registro manual</button>
     </div>
 
     <div class="grid-cards" style="margin-bottom:16px">
@@ -770,218 +1019,25 @@ function renderInsightsView(state) {
   `;
 }
 
-/* Recurrence form snippet */
-function renderRecurrenceFields(recurrence = null) {
-  const type = recurrence?.type || 'none';
-  const days = new Set(Array.isArray(recurrence?.days) ? recurrence.days.map(Number) : []);
-
+function renderAIToolCard() {
   return `
-    <div class="form-group">
-      <label>Recorrência</label>
-      <select class="select" name="recurrenceType" id="recurrence-type-select">
-        <option value="none" ${type === 'none' ? 'selected' : ''}>Não repetir (único)</option>
-        <option value="daily" ${type === 'daily' ? 'selected' : ''}>Contínuo (todos os dias)</option>
-        <option value="weekdays" ${type === 'weekdays' ? 'selected' : ''}>Dias específicos da semana</option>
-      </select>
-      <div id="weekday-picker-wrap" class="weekday-picker ${type === 'weekdays' ? '' : 'hidden'}">
-        ${WEEKDAYS.map(
-          (w) => `
-            <label class="weekday-chip">
-              <input type="checkbox" name="recurrenceDays" value="${w.id}" ${days.has(w.id) ? 'checked' : ''} />
-              <span>${w.short}</span>
-            </label>
-          `
-        ).join('')}
+    <div class="grid-cards">
+      <div class="card">
+        <h3 class="card-title">✦ Assistente de Estruturação (Gemini Direto)</h3>
+        <p class="muted" style="font-size:0.84rem;margin:0 0 14px">
+          Descreva como será seu dia ou o projeto das férias para gerar ou reorganizar blocos, rotinas flexíveis e submetas com prévia antes de salvar.
+        </p>
+        <button class="btn btn-ai btn-sm" data-action="open-ai-direct">Abrir Gemini Direto</button>
+      </div>
+      <div class="card">
+        <h3 class="card-title">Ponte com IA Externa (Prompt + JSON)</h3>
+        <p class="muted" style="font-size:0.84rem;margin:0 0 14px">
+          Copie um prompt já preenchido com seu contexto real do Dayflow para usar no ChatGPT, Claude ou Gemini Web e importe o JSON de volta com 1 clique.
+        </p>
+        <button class="btn btn-ghost btn-sm" data-action="open-ai-bridge">Abrir Prompt + JSON</button>
       </div>
     </div>
   `;
-}
-
-function bindRecurrenceToggle() {
-  const select = document.getElementById('recurrence-type-select');
-  const wrap = document.getElementById('weekday-picker-wrap');
-  select?.addEventListener('change', () => {
-    wrap?.classList.toggle('hidden', select.value !== 'weekdays');
-  });
-}
-
-/* Modal Helpers */
-export function openModal(title, bodyHtml) {
-  document.getElementById('modal-title').textContent = title;
-  document.getElementById('modal-body').innerHTML = bodyHtml;
-  document.getElementById('modal-backdrop').classList.remove('hidden');
-}
-
-export function closeModal() {
-  pendingAIPlan = null;
-  document.getElementById('modal-backdrop').classList.add('hidden');
-  document.getElementById('modal-body').innerHTML = '';
-}
-
-export function openBlockModal(existing = null) {
-  const goalOptions = [
-    `<option value="">Nenhuma</option>`,
-    ...store.state.goals.map(
-      (g) => `<option value="${escapeHtml(g.id)}" ${existing?.goalId === g.id ? 'selected' : ''}>${escapeHtml(g.title)}</option>`
-    )
-  ].join('');
-
-  const linkedRec = existing?.recurringId
-    ? store.state.recurringBlocks.find((r) => r.id === existing.recurringId)
-    : null;
-
-  openModal(
-    existing ? 'Detalhes do Bloco' : 'Novo Bloco do Dia',
-    `<form id="form-block" data-edit-id="${escapeHtml(existing?.id || '')}">
-       <div class="form-group">
-         <label>Atividade</label>
-         <input class="input" name="title" required placeholder="Ex: Treino de força, Inglês, Projeto..." value="${escapeHtml(existing?.title || '')}" />
-       </div>
-       <div class="input-row">
-         <div class="form-group">
-           <label>Categoria</label>
-           <select class="select" name="category">${categoryOptions(existing?.category || 'projetos')}</select>
-         </div>
-         <div class="form-group">
-           <label>Duração prevista (min)</label>
-           <input class="input" type="number" name="plannedMinutes" min="0" step="5" value="${existing?.plannedMinutes ?? 30}" />
-         </div>
-       </div>
-       ${!existing ? renderRecurrenceFields(linkedRec?.recurrence) : ''}
-       <div class="form-group">
-         <label>Vincular a uma meta (opcional)</label>
-         <select class="select" name="goalId">${goalOptions}</select>
-       </div>
-       <div class="form-group">
-         <label>Nota rápida (opcional)</label>
-         <textarea class="textarea" name="notes" rows="2" placeholder="Ex: Supino 3x10 60kg, ou detalhes do sprint...">${escapeHtml(existing?.notes || '')}</textarea>
-       </div>
-       <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar alterações' : 'Adicionar ao dia'}</button>
-     </form>`
-  );
-
-  bindRecurrenceToggle();
-}
-
-export function openRoutineModal(existing = null) {
-  const initialBlocks = existing?.blocks?.length
-    ? existing.blocks
-    : [{ title: '', category: 'projetos', plannedMinutes: 30 }];
-
-  const renderRow = (b) => `
-    <div class="routine-block-row" style="display:grid;grid-template-columns:1.5fr 1fr 70px 32px;gap:6px;margin-bottom:6px">
-      <input class="input" name="rTitle" placeholder="Atividade" value="${escapeHtml(b.title)}" required />
-      <select class="select" name="rCat">${categoryOptions(b.category)}</select>
-      <input class="input" type="number" name="rMin" min="5" step="5" value="${b.plannedMinutes || 30}" />
-      <button type="button" class="icon-btn" data-action="remove-routine-row">✕</button>
-    </div>
-  `;
-
-  openModal(
-    existing ? 'Editar Rotina' : 'Nova Rotina Flexível',
-    `<form id="form-routine" data-edit-id="${escapeHtml(existing?.id || '')}">
-       <div class="form-group">
-         <label>Nome da rotina</label>
-         <input class="input" name="name" required placeholder="Ex: Manhã Produtiva, Dia de Treino..." value="${escapeHtml(existing?.name || '')}" />
-       </div>
-       <div class="form-group">
-         <label>Descrição curta (opcional)</label>
-         <input class="input" name="description" placeholder="Para dias em que acordo cedo..." value="${escapeHtml(existing?.description || '')}" />
-       </div>
-       <div class="form-group">
-         <label>Blocos da rotina (Título · Categoria · Min)</label>
-         <div id="routine-rows">
-           ${initialBlocks.map(renderRow).join('')}
-         </div>
-         <button type="button" class="btn btn-ghost btn-sm" id="btn-add-routine-row" style="margin-top:6px">+ Adicionar bloco</button>
-       </div>
-       <button class="btn btn-primary btn-full" type="submit">Salvar rotina</button>
-     </form>`
-  );
-
-  document.getElementById('btn-add-routine-row')?.addEventListener('click', () => {
-    const container = document.getElementById('routine-rows');
-    container.insertAdjacentHTML('beforeend', renderRow({ title: '', category: 'outros', plannedMinutes: 30 }));
-  });
-}
-
-export function openGoalModal(existing = null) {
-  openModal(
-    existing ? 'Editar Meta' : 'Nova Meta / Sprint',
-    `<form id="form-goal" data-edit-id="${escapeHtml(existing?.id || '')}">
-       <div class="form-group">
-         <label>Título da meta ou projeto</label>
-         <input class="input" name="title" required placeholder="Ex: Lançar MVP do Dayflow, Ler 2 livros..." value="${escapeHtml(existing?.title || '')}" />
-       </div>
-       <div class="input-row">
-         <div class="form-group">
-           <label>Categoria</label>
-           <select class="select" name="category">${categoryOptions(existing?.category || 'projetos')}</select>
-         </div>
-         <div class="form-group">
-           <label>Sprint (opcional)</label>
-           <input class="input" name="sprint" placeholder="Ex: Sprint 1 - Férias" value="${escapeHtml(existing?.sprint || '')}" />
-         </div>
-       </div>
-       <div class="form-group">
-         <label>Prazo alvo (opcional)</label>
-         <input class="input" type="date" name="targetDate" value="${escapeHtml(existing?.targetDate || '')}" />
-       </div>
-       ${renderRecurrenceFields(existing?.recurrence)}
-       <div class="form-group">
-         <label>Nota / referência curta (opcional)</label>
-         <textarea class="textarea" name="notes" rows="2" placeholder="Detalhes ou critério de sucesso...">${escapeHtml(existing?.notes || '')}</textarea>
-       </div>
-       ${
-         !existing
-           ? `<div class="form-group">
-                <label>Objetivos menores iniciais (1 por linha, opcional)</label>
-                <textarea class="textarea" name="subtasksText" rows="3" placeholder="Configurar Firebase&#10;Criar tela inicial&#10;Publicar no GitHub Pages"></textarea>
-              </div>`
-           : ''
-       }
-       <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar meta' : 'Criar meta'}</button>
-     </form>`
-  );
-
-  bindRecurrenceToggle();
-}
-
-export function openManualLogModal(existing = null) {
-  const today = existing?.date || store.state.selectedDate || getLocalDateKey();
-  const startHM = existing ? timestampToInputHM(existing.startTime) : '09:00';
-  const endHM = existing ? timestampToInputHM(existing.endTime) : '10:00';
-
-  openModal(
-    existing ? 'Editar Registro de Tempo' : 'Registro Manual de Tempo',
-    `<form id="form-manual-log" data-edit-id="${escapeHtml(existing?.id || '')}">
-       <div class="form-group">
-         <label>Atividade</label>
-         <input class="input" name="title" required placeholder="O que você realizou?" value="${escapeHtml(existing?.title || '')}" />
-       </div>
-       <div class="input-row">
-         <div class="form-group">
-           <label>Categoria</label>
-           <select class="select" name="category">${categoryOptions(existing?.category || 'projetos')}</select>
-         </div>
-         <div class="form-group">
-           <label>Data</label>
-           <input class="input" type="date" name="date" value="${escapeHtml(today)}" required />
-         </div>
-       </div>
-       <div class="input-row">
-         <div class="form-group">
-           <label>Início</label>
-           <input class="input" type="time" name="startHM" value="${escapeHtml(startHM)}" required />
-         </div>
-         <div class="form-group">
-           <label>Fim</label>
-           <input class="input" type="time" name="endHM" value="${escapeHtml(endHM)}" required />
-         </div>
-       </div>
-       <button class="btn btn-primary btn-full" type="submit">${existing ? 'Salvar alterações' : 'Salvar registro'}</button>
-     </form>`
-  );
 }
 
 /* Hybrid AI Assistant Modal */
@@ -1038,18 +1094,6 @@ export function openAIModal(defaultTab = null) {
   const initialTab = defaultTab || 'direct';
   const providerLabel = hasCustomKey ? 'Chave personalizada (AI Studio)' : 'Firebase AI Logic (automático)';
 
-  const modeSelectHtml = `
-    <div class="form-group">
-      <label>Objetivo</label>
-      <select class="select" id="ai-mode">
-        <option value="reorganize_day">Montar / reorganizar blocos do dia (${escapeHtml(formatDateLabel(store.state.selectedDate))})</option>
-        <option value="create_routine">Criar rotina flexível reutilizável</option>
-        <option value="break_goal">Quebrar meta de férias em sprints e submetas</option>
-        <option value="free">Pedido livre (blocos, rotinas e/ou metas)</option>
-      </select>
-    </div>
-  `;
-
   openModal(
     '✦ Assistente de Rotina com IA',
     `
@@ -1058,14 +1102,21 @@ export function openAIModal(defaultTab = null) {
         <button type="button" class="segmented-tab ${initialTab === 'bridge' ? 'active' : ''}" data-ai-tab="bridge">Prompt + JSON (Externa)</button>
       </div>
 
-      ${modeSelectHtml}
+      <div class="form-group">
+        <label>Objetivo</label>
+        <select class="select" id="ai-mode">
+          <option value="reorganize_day">Montar / reorganizar blocos do dia (${escapeHtml(formatDateLabel(store.state.selectedDate))})</option>
+          <option value="create_routine">Criar rotina flexível reutilizável</option>
+          <option value="break_goal">Quebrar meta de férias em sprints e submetas</option>
+          <option value="free">Pedido livre (blocos, rotinas e/ou metas)</option>
+        </select>
+      </div>
 
       <div class="form-group">
         <label>O que você precisa organizar?</label>
-        <textarea class="textarea" id="ai-request-input" rows="3" placeholder="Ex: Acordei às 10h, quero treinar 1h, fazer 40m de inglês e avançar na minha meta principal de férias..."></textarea>
+        <textarea class="textarea" id="ai-request-input" rows="3" placeholder="Ex: Acordei às 10h, quero treinar 1h, fazer 40m de inglês e avançar na minha meta principal..."></textarea>
       </div>
 
-      <!-- Direct Gemini Panel -->
       <div id="ai-panel-direct" class="${initialTab === 'direct' ? '' : 'hidden'}">
         <p class="muted" style="font-size:0.78rem;margin:0 0 10px">
           Conectado via <strong>${escapeHtml(providerLabel)}</strong> · modelo <code>${escapeHtml(getGeminiModel())}</code> ·
@@ -1074,7 +1125,6 @@ export function openAIModal(defaultTab = null) {
         <button type="button" class="btn btn-ai btn-full" id="btn-run-gemini">✦ Gerar plano com Gemini</button>
       </div>
 
-      <!-- External AI Bridge Panel -->
       <div id="ai-panel-bridge" class="${initialTab === 'bridge' ? '' : 'hidden'}">
         <p class="muted" style="font-size:0.8rem;margin:0 0 8px">
           1. Copie o prompt (já inclui suas metas, rotinas e blocos de hoje) e cole no ChatGPT, Gemini ou Claude.<br/>
@@ -1186,9 +1236,10 @@ export function openAIModal(defaultTab = null) {
   });
 }
 
-/* Settings, UID, Theme & Backup Modal */
+/* Settings, View Mode, UID, Theme & Backup Modal */
 export function openSettingsModal(user, onSignOut) {
   const currentTheme = getSavedTheme();
+  const currentViewMode = store.state.preferences?.viewMode || 'pages';
   const currentKey = getGeminiApiKey();
   const currentModel = getGeminiModel();
   const uidStatus = isUidLocked() ? 'UID travado no app' : 'UID ainda não travado em firebase-config.js';
@@ -1209,6 +1260,14 @@ export function openSettingsModal(user, onSignOut) {
       </div>
 
       <div class="form-group">
+        <label>Modo de navegação (sincronizado entre PC e celular)</label>
+        <div class="segmented-tabs">
+          <button type="button" class="segmented-tab ${currentViewMode === 'pages' ? 'active' : ''}" data-viewmode-opt="pages">Páginas por tópico</button>
+          <button type="button" class="segmented-tab ${currentViewMode === 'scroll' ? 'active' : ''}" data-viewmode-opt="scroll">Rolagem contínua</button>
+        </div>
+      </div>
+
+      <div class="form-group">
         <label>Aparência</label>
         <div class="segmented-tabs" style="grid-template-columns:repeat(3,1fr)">
           <button type="button" class="segmented-tab ${currentTheme === 'auto' ? 'active' : ''}" data-theme-opt="auto">Auto</button>
@@ -1218,7 +1277,7 @@ export function openSettingsModal(user, onSignOut) {
       </div>
 
       <form id="form-gemini-settings" class="form-group" style="border-top:1px solid var(--border);padding-top:12px">
-        <label>IA — Gemini API Key opcional (deixe vazio para usar Firebase AI Logic automático)</label>
+        <label>IA — Gemini API Key opcional (deixe vazio para Firebase AI Logic automático)</label>
         <input class="input" type="password" name="geminiKey" value="${escapeHtml(currentKey)}" placeholder="Opcional: deixe vazio para Firebase AI Logic" style="margin-bottom:8px" />
         <label>Modelo Gemini</label>
         <select class="select" name="geminiModel" style="margin-bottom:8px">
@@ -1255,6 +1314,15 @@ export function openSettingsModal(user, onSignOut) {
   document.getElementById('btn-modal-logout')?.addEventListener('click', () => {
     closeModal();
     onSignOut();
+  });
+
+  document.querySelectorAll('[data-viewmode-opt]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const vm = btn.dataset.viewmodeOpt;
+      await store.setViewMode(vm);
+      document.querySelectorAll('[data-viewmode-opt]').forEach((b) => b.classList.toggle('active', b === btn));
+      showToast(vm === 'scroll' ? 'Modo: Rolagem contínua' : 'Modo: Páginas por tópico');
+    });
   });
 
   document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
@@ -1294,7 +1362,9 @@ export function openSettingsModal(user, onSignOut) {
       const parsed = JSON.parse(text);
       const counts = await store.importBackup(parsed);
       closeModal();
-      showToast(`Backup importado (${counts.blocks} blocos, ${counts.routines} rotinas, ${counts.goals} metas).`);
+      showToast(
+        `Backup importado (${counts.blocks} blocos, ${counts.workouts} treinos, ${counts.notes} notas, ${counts.goals} metas).`
+      );
     } catch (err) {
       showToast(err?.message || 'Erro ao importar backup.', { isError: true });
     }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dayflow-shell-v5';
+const CACHE_NAME = 'dayflow-shell-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const SHELL_ASSETS = [
   './css/styles.css',
   './js/app.js',
   './js/ui.js',
+  './js/forms.js',
   './js/charts.js',
   './js/store.js',
   './js/utils.js',

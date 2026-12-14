@@ -28,7 +28,12 @@ class DayflowStore {
       timeLogs: [],
       routines: [],
       recurringBlocks: [],
+      workouts: [],
+      notes: [],
       goals: [],
+      preferences: {
+        viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages'
+      },
       fromCache: false,
       online: typeof navigator !== 'undefined' ? navigator.onLine : true
     };
@@ -109,6 +114,48 @@ class DayflowStore {
       })
     );
 
+    // Workouts (Fichas de treino)
+    const workoutsQuery = query(
+      collection(db, 'users', uid, 'workouts'),
+      orderBy('name', 'asc')
+    );
+    this.unsubscribes.push(
+      onSnapshot(workoutsQuery, (snap) => {
+        this.state.workouts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+
+    // Notes (Área de notas leves)
+    const notesQuery = query(
+      collection(db, 'users', uid, 'notes'),
+      orderBy('updatedAt', 'desc')
+    );
+    this.unsubscribes.push(
+      onSnapshot(notesQuery, (snap) => {
+        this.state.notes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+
+    // User Preferences (e.g. viewMode: pages | scroll)
+    const prefsRef = doc(db, 'users', uid, 'meta', 'preferences');
+    this.unsubscribes.push(
+      onSnapshot(prefsRef, (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          const vm = data?.viewMode === 'scroll' ? 'scroll' : 'pages';
+          this.state.preferences = { ...this.state.preferences, ...data, viewMode: vm };
+          try {
+            localStorage.setItem('dayflow_view_mode', vm);
+          } catch {
+            // ignore storage errors
+          }
+          this.emit();
+        }
+      })
+    );
+
     // Goals & Sprints
     const goalsQuery = query(
       collection(db, 'users', uid, 'goals'),
@@ -158,6 +205,8 @@ class DayflowStore {
     this.state.timeLogs = [];
     this.state.routines = [];
     this.state.recurringBlocks = [];
+    this.state.workouts = [];
+    this.state.notes = [];
     this.state.goals = [];
     this.emit();
   }
@@ -200,6 +249,7 @@ class DayflowStore {
       category = 'projetos',
       plannedMinutes = 30,
       goalId = '',
+      workoutId = '',
       notes = '',
       aiFootnote = '',
       recurringId = '',
@@ -229,6 +279,8 @@ class DayflowStore {
       status: 'pending',
       order: current.length,
       goalId: goalId || '',
+      workoutId: workoutId || '',
+      exerciseProgress: {},
       notes: (notes || '').trim(),
       aiFootnote: (aiFootnote || '').trim(),
       recurringId: savedRecurringId
@@ -638,6 +690,106 @@ class DayflowStore {
     await this.saveGoal({ ...goal, subtasks });
   }
 
+  /* Preferences (View Mode: pages | scroll) */
+  async setViewMode(mode) {
+    const vm = mode === 'scroll' ? 'scroll' : 'pages';
+    this.state.preferences = { ...this.state.preferences, viewMode: vm };
+    try {
+      localStorage.setItem('dayflow_view_mode', vm);
+    } catch {
+      // ignore
+    }
+    this.emit();
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await setDoc(
+      doc(db, 'users', this.uid, 'meta', 'preferences'),
+      { viewMode: vm, updatedAt: Date.now() },
+      { merge: true }
+    );
+  }
+
+  /* Workouts (Fichas de Treino + Sub-Exercícios) */
+  async saveWorkout(workout) {
+    const db = getDb();
+    if (!db || !this.uid) return null;
+    const id = workout.id || generateId('wrk');
+    const exercises = (workout.exercises || [])
+      .map((ex) => ({
+        id: ex.id || generateId('ex'),
+        name: String(ex.name || '').trim(),
+        prescription: String(ex.prescription || '').trim(),
+        loadNote: String(ex.loadNote || '').trim()
+      }))
+      .filter((ex) => ex.name);
+
+    const payload = {
+      id,
+      name: String(workout.name || '').trim(),
+      type: String(workout.type || 'Treino').trim(),
+      estimatedMinutes: Number(workout.estimatedMinutes) || 45,
+      notes: String(workout.notes || '').trim(),
+      exercises,
+      updatedAt: Date.now()
+    };
+    await setDoc(doc(db, 'users', this.uid, 'workouts', id), payload);
+    return payload;
+  }
+
+  async deleteWorkout(workoutId) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await deleteDoc(doc(db, 'users', this.uid, 'workouts', workoutId));
+  }
+
+  async addWorkoutToDay(workoutId, dateKey = this.state.selectedDate) {
+    const workout = this.state.workouts.find((w) => w.id === workoutId);
+    if (!workout) return null;
+    return this.addBlock(
+      {
+        title: workout.name,
+        category: 'treino',
+        plannedMinutes: workout.estimatedMinutes || 45,
+        workoutId: workout.id,
+        notes: workout.notes || ''
+      },
+      dateKey
+    );
+  }
+
+  async toggleBlockExercise(blockId, exerciseId) {
+    const block = this.state.dayBlocks.find((b) => b.id === blockId);
+    if (!block) return;
+    const current = { ...(block.exerciseProgress || {}) };
+    current[exerciseId] = !current[exerciseId];
+    await this.updateBlock(blockId, { exerciseProgress: current });
+  }
+
+  /* Notes (Área leve de Notas) */
+  async saveNote(note) {
+    const db = getDb();
+    if (!db || !this.uid) return null;
+    const id = note.id || generateId('nte');
+    const now = Date.now();
+    const payload = {
+      id,
+      title: String(note.title || '').trim(),
+      category: sanitizeCategory(note.category || 'outros'),
+      content: String(note.content || '').trim(),
+      aiFootnote: String(note.aiFootnote || '').trim(),
+      createdAt: note.createdAt || now,
+      updatedAt: now
+    };
+    await setDoc(doc(db, 'users', this.uid, 'notes', id), payload);
+    return payload;
+  }
+
+  async deleteNote(noteId) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await deleteDoc(doc(db, 'users', this.uid, 'notes', noteId));
+  }
+
   /**
    * Applies a structured AI plan (from Gemini direct or external AI JSON import).
    * Supports: dayBlocks (append or replace), routines (create), goals (create).
@@ -710,12 +862,14 @@ class DayflowStore {
    */
   exportBackup() {
     return {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       selectedDate: this.state.selectedDate,
       dayBlocks: this.state.dayBlocks,
       routines: this.state.routines,
       recurringBlocks: this.state.recurringBlocks,
+      workouts: this.state.workouts,
+      notes: this.state.notes,
       goals: this.state.goals,
       timeLogs: this.state.timeLogs
     };
@@ -725,7 +879,7 @@ class DayflowStore {
     if (!data || typeof data !== 'object') {
       throw new Error('Arquivo de backup inválido.');
     }
-    const counts = { blocks: 0, routines: 0, goals: 0, logs: 0 };
+    const counts = { blocks: 0, routines: 0, goals: 0, logs: 0, workouts: 0, notes: 0 };
 
     if (Array.isArray(data.dayBlocks) && data.dayBlocks.length > 0) {
       const targetDate = data.selectedDate || this.state.selectedDate;
@@ -738,6 +892,24 @@ class DayflowStore {
         if (r?.name) {
           await this.saveRoutine(r);
           counts.routines += 1;
+        }
+      }
+    }
+
+    if (Array.isArray(data.workouts)) {
+      for (const w of data.workouts) {
+        if (w?.name) {
+          await this.saveWorkout(w);
+          counts.workouts += 1;
+        }
+      }
+    }
+
+    if (Array.isArray(data.notes)) {
+      for (const n of data.notes) {
+        if (n?.title) {
+          await this.saveNote(n);
+          counts.notes += 1;
         }
       }
     }
