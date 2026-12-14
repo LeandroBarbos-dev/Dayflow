@@ -481,7 +481,7 @@ class DayflowStore {
     }
   }
 
-  async addManualLog({ date, title, category, startTime, endTime }) {
+  async addManualLog({ date, title, category, startTime, endTime, blockId = '' }) {
     const db = getDb();
     if (!db || !this.uid) return;
     const durationSeconds = Math.max(60, Math.round((endTime - startTime) / 1000));
@@ -489,7 +489,7 @@ class DayflowStore {
     await setDoc(doc(db, 'users', this.uid, 'timeLogs', logId), {
       id: logId,
       date,
-      blockId: '',
+      blockId: blockId || '',
       title: title.trim(),
       category: sanitizeCategory(category),
       startTime,
@@ -497,6 +497,28 @@ class DayflowStore {
       durationSeconds,
       createdAt: Date.now()
     });
+  }
+
+  async logBlockTime(blockId, { startTime, endTime, markDone = true }) {
+    const block = this.state.dayBlocks.find((b) => b.id === blockId);
+    if (!block) return;
+
+    if (this.state.activeSession?.blockId === blockId) {
+      await this.clearActiveSession();
+    }
+
+    await this.addManualLog({
+      date: this.state.selectedDate,
+      title: block.title,
+      category: block.category,
+      startTime,
+      endTime,
+      blockId: block.id
+    });
+
+    if (markDone) {
+      await this.updateBlock(blockId, { status: 'done' });
+    }
   }
 
   async updateTimeLog(logId, { date, title, category, startTime, endTime }) {

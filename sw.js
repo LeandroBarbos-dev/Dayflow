@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dayflow-shell-v7';
+const CACHE_NAME = 'dayflow-shell-v8';
 const SHELL_ASSETS = [
   './',
   './index.html',

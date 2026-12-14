@@ -450,3 +450,68 @@ export function openManualLogModal(existing = null) {
 
   bindInteractiveFormControls();
 }
+
+export function openCompleteWithTimeModal(block) {
+  const defaultMinutes = Number(block?.plannedMinutes) > 0 ? Number(block.plannedMinutes) : 30;
+  const nowMs = Date.now();
+  const endHM = timestampToInputHM(nowMs);
+  const startHM = timestampToInputHM(nowMs - defaultMinutes * 60 * 1000);
+
+  openModal(
+    'Concluir / Registrar Tempo',
+    `<form id="form-complete-time" class="modern-form" data-block-id="${escapeHtml(block.id)}" data-mode="duration">
+       <div class="form-section">
+         <div class="form-section-title">Atividade</div>
+         <div style="font-weight:600;font-size:0.96rem">${escapeHtml(block.title)}</div>
+       </div>
+
+       <div class="segmented-tabs" style="margin-bottom:0">
+         <button type="button" class="segmented-tab active" data-time-mode="duration">Por duração</button>
+         <button type="button" class="segmented-tab" data-time-mode="range">Início e Fim</button>
+       </div>
+
+       <div id="time-mode-duration" class="form-section">
+         <div class="form-section-title">Quanto tempo durou?</div>
+         ${renderDurationPresets(defaultMinutes, 'durationMinutes')}
+         <div class="form-group" style="margin:10px 0 0">
+           <label>Horário que terminou (opcional — padrão: agora)</label>
+           <input class="input" type="time" name="durationEndHM" value="${escapeHtml(endHM)}" />
+         </div>
+       </div>
+
+       <div id="time-mode-range" class="form-section hidden">
+         <div class="form-section-title">Horário real</div>
+         <div class="input-row">
+           <div class="form-group" style="margin-bottom:0">
+             <label>Começou às</label>
+             <input class="input" type="time" name="startHM" value="${escapeHtml(startHM)}" />
+           </div>
+           <div class="form-group" style="margin-bottom:0">
+             <label>Terminou às</label>
+             <input class="input" type="time" name="endHM" value="${escapeHtml(endHM)}" />
+           </div>
+         </div>
+       </div>
+
+       <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;padding:2px 4px">
+         <input type="checkbox" name="markDone" checked />
+         <span>Marcar bloco como <strong>Concluído (✓)</strong></span>
+       </label>
+
+       <button class="btn btn-primary btn-lg btn-full" type="submit">Salvar tempo</button>
+     </form>`
+  );
+
+  bindInteractiveFormControls();
+
+  const form = document.getElementById('form-complete-time');
+  form?.querySelectorAll('[data-time-mode]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const mode = tab.dataset.timeMode;
+      form.dataset.mode = mode;
+      form.querySelectorAll('[data-time-mode]').forEach((b) => b.classList.toggle('active', b === tab));
+      document.getElementById('time-mode-duration')?.classList.toggle('hidden', mode !== 'duration');
+      document.getElementById('time-mode-range')?.classList.toggle('hidden', mode !== 'range');
+    });
+  });
+}

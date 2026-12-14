@@ -31,7 +31,8 @@ import {
   openGoalModal,
   openWorkoutModal,
   openNoteModal,
-  openManualLogModal
+  openManualLogModal,
+  openCompleteWithTimeModal
 } from './forms.js';
 
 export {
@@ -42,7 +43,8 @@ export {
   openGoalModal,
   openWorkoutModal,
   openNoteModal,
-  openManualLogModal
+  openManualLogModal,
+  openCompleteWithTimeModal
 };
 
 let currentView = 'today';
@@ -439,7 +441,8 @@ function renderTodayView(state) {
                      <div class="block-actions">
                        ${
                          !isInlineEditing
-                           ? `<button class="icon-btn icon-btn-sm" data-action="start-inline-edit" data-id="${escapeHtml(b.id)}" title="Renomear rápido" aria-label="Renomear rápido">✎</button>`
+                           ? `<button class="icon-btn icon-btn-sm" data-action="complete-with-time" data-id="${escapeHtml(b.id)}" title="Concluir / registrar tempo manualmente" aria-label="Registrar tempo">⏱</button>
+                              <button class="icon-btn icon-btn-sm" data-action="start-inline-edit" data-id="${escapeHtml(b.id)}" title="Renomear rápido" aria-label="Renomear rápido">✎</button>`
                            : ''
                        }
                        ${

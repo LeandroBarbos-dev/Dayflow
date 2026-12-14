@@ -25,6 +25,7 @@ import {
   openWorkoutModal,
   openNoteModal,
   openManualLogModal,
+  openCompleteWithTimeModal,
   openAIModal,
   openSettingsModal,
   closeModal,
@@ -281,6 +282,10 @@ function bindGlobalEvents() {
     } else if (action === 'toggle-done') {
       e.stopPropagation();
       await store.toggleBlockDone(id);
+    } else if (action === 'complete-with-time') {
+      e.stopPropagation();
+      const block = store.state.dayBlocks.find((b) => b.id === id);
+      if (block) openCompleteWithTimeModal(block);
     } else if (action === 'start-block') {
       await store.startBlockSession(id);
       showToast('Cronômetro iniciado!');
@@ -475,9 +480,15 @@ function bindGlobalEvents() {
   document.getElementById('modal-body')?.addEventListener('submit', async (e) => {
     const form = e.target;
     if (
-      !['form-block', 'form-routine', 'form-goal', 'form-workout', 'form-note', 'form-manual-log'].includes(
-        form.id
-      )
+      ![
+        'form-block',
+        'form-routine',
+        'form-goal',
+        'form-workout',
+        'form-note',
+        'form-manual-log',
+        'form-complete-time'
+      ].includes(form.id)
     ) {
       return;
     }
@@ -633,6 +644,33 @@ function bindGlobalEvents() {
         showToast('Registro adicionado!');
       }
       closeModal();
+    } else if (form.id === 'form-complete-time') {
+      const blockId = form.dataset.blockId;
+      const mode = form.dataset.mode || 'duration';
+      const date = store.state.selectedDate || getLocalDateKey();
+      const markDone = Boolean(fd.get('markDone'));
+
+      let startTime;
+      let endTime;
+
+      if (mode === 'range') {
+        const startHM = String(fd.get('startHM') || '09:00');
+        const endHM = String(fd.get('endHM') || '10:00');
+        startTime = new Date(`${date}T${startHM}:00`).getTime();
+        endTime = new Date(`${date}T${endHM}:00`).getTime();
+        if (endTime <= startTime) {
+          endTime += 24 * 60 * 60 * 1000;
+        }
+      } else {
+        const minutes = Math.max(1, Number(fd.get('durationMinutes') || 30));
+        const endHM = String(fd.get('durationEndHM') || '').trim();
+        endTime = endHM ? new Date(`${date}T${endHM}:00`).getTime() : Date.now();
+        startTime = endTime - minutes * 60 * 1000;
+      }
+
+      await store.logBlockTime(blockId, { startTime, endTime, markDone });
+      closeModal();
+      showToast(markDone ? 'Bloco concluído com tempo registrado!' : 'Tempo registrado no bloco!');
     }
   });
 
