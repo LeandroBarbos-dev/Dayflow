@@ -22,7 +22,13 @@ import {
   generatePlanWithGemini
 } from './ai-service.js';
 import { isUidLocked } from './firebase-service.js';
-import { renderProgressRing, renderCategoryDonut, renderWeeklyBarChart } from './charts.js';
+import {
+  renderProgressRing,
+  renderCategoryDonut,
+  renderWeeklyBarChart,
+  renderHeadToHeadChart,
+  renderGroupComparisonChart
+} from './charts.js';
 import { calculateDailyScore, calculateStreak, DAILY_POINTS_CAP } from './gamification.js';
 import {
   openModal,
@@ -34,7 +40,8 @@ import {
   openNoteModal,
   openManualLogModal,
   openCompleteWithTimeModal,
-  openGroupModal
+  openGroupModal,
+  openGroupTaskModal
 } from './forms.js';
 
 export {
@@ -47,11 +54,13 @@ export {
   openNoteModal,
   openManualLogModal,
   openCompleteWithTimeModal,
-  openGroupModal
+  openGroupModal,
+  openGroupTaskModal
 };
 
 let currentView = 'today';
 let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'social' | 'ai'
+let activeSocialDetail = null; // { type: 'friend', uid } | { type: 'group', id } | null
 let expandedBlockId = null;
 let expandedPeerUid = null;
 let inlineEditBlockId = null;
@@ -1058,10 +1067,6 @@ function renderSocialTool(state) {
   const myMinutes = myProfile?.todayDate === todayKey ? myProfile.todayMinutes ?? myScore.totalMinutes : myScore.totalMinutes;
   const shareTitles = myProfile?.shareTitles !== false;
 
-  const friendsList = (myProfile?.friends || [])
-    .map((fUid) => state.friendProfiles[fUid])
-    .filter(Boolean);
-
   const meEntry = {
     uid: state.profile?.uid || 'me',
     displayName: `${state.profile?.displayName || 'Você'} (Você)`,
@@ -1070,11 +1075,25 @@ function renderSocialTool(state) {
     todayMinutes: myMinutes,
     todayDoneCount: myProfile?.todayDoneCount ?? myScore.completedCount,
     todayTotalCount: myProfile?.todayTotalCount ?? 0,
+    onTimeCount: myProfile?.onTimeCount ?? myScore.onTimeCount,
     streak: myProfile?.streak ?? myStreak,
     activeTitle: myProfile?.activeTitle || '',
     publicBlocks: myProfile?.publicBlocks || [],
+    displayPoints: myPoints,
+    displayMinutes: myMinutes,
     isMe: true
   };
+
+  if (activeSocialDetail?.type === 'friend') {
+    return renderFriendDetail(state, activeSocialDetail.uid, meEntry, todayKey);
+  }
+  if (activeSocialDetail?.type === 'group') {
+    return renderGroupDetail(state, activeSocialDetail.id, meEntry, todayKey);
+  }
+
+  const friendsList = (myProfile?.friends || [])
+    .map((fUid) => state.friendProfiles[fUid])
+    .filter(Boolean);
 
   const leaderboard = [meEntry, ...friendsList.map((f) => ({ ...f, isMe: false }))]
     .map((p) => ({
@@ -1085,12 +1104,11 @@ function renderSocialTool(state) {
     .sort((a, b) => b.displayPoints - a.displayPoints || b.displayMinutes - a.displayMinutes);
 
   const renderPeerRow = (p, idx, allowRemove = false) => {
-    const isExpanded = expandedPeerUid === p.uid;
     const blocks = Array.isArray(p.publicBlocks) ? p.publicBlocks : [];
     return `
       <div class="leaderboard-row">
         <div class="leaderboard-main">
-          <div class="leaderboard-left">
+          <div class="leaderboard-left" ${!p.isMe ? `data-action="open-friend-detail" data-uid="${escapeHtml(p.uid)}" style="cursor:pointer;flex:1"` : 'style="flex:1"'}>
             <span class="rank-badge ${idx === 0 ? 'top-1' : ''}">${idx + 1}</span>
             ${p.photoURL ? `<img class="avatar" src="${escapeHtml(p.photoURL)}" alt="" style="width:28px;height:28px" />` : ''}
             <div style="min-width:0">
@@ -1102,11 +1120,11 @@ function renderSocialTool(state) {
               </div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
             <span class="points-pill">★ ${p.displayPoints} pts</span>
             ${
-              blocks.length > 0
-                ? `<button class="btn btn-ghost btn-sm" data-action="toggle-peer-expand" data-uid="${escapeHtml(p.uid)}">${isExpanded ? 'Ocultar' : 'Atividades'}</button>`
+              !p.isMe
+                ? `<button class="btn btn-ghost btn-sm" data-action="open-friend-detail" data-uid="${escapeHtml(p.uid)}">Detalhes ›</button>`
                 : ''
             }
             ${
@@ -1116,22 +1134,6 @@ function renderSocialTool(state) {
             }
           </div>
         </div>
-        ${
-          isExpanded && blocks.length > 0
-            ? `<div class="peer-blocks-list">
-                 ${blocks
-                   .map(
-                     (b) => `
-                       <div style="display:flex;justify-content:space-between;gap:8px">
-                         <span>${b.status === 'done' ? '✓' : '○'} ${escapeHtml(b.title)}</span>
-                         <span class="muted">${b.adherence === 'on_time' ? 'No prazo' : b.status === 'done' ? 'Feito' : 'Pendente'}</span>
-                       </div>
-                     `
-                   )
-                   .join('')}
-               </div>`
-            : ''
-        }
       </div>
     `;
   };
@@ -1154,20 +1156,23 @@ function renderSocialTool(state) {
               }))
               .sort((a, b) => b.displayPoints - a.displayPoints);
 
+            const leader = members[0];
+
             return `
-              <div class="card" style="margin-top:12px">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+              <div class="card clickable-card" style="margin-top:12px" data-action="open-group-detail" data-id="${escapeHtml(g.id)}">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
                   <div>
                     <h4 class="card-title" style="margin:0">${escapeHtml(g.name)}</h4>
-                    <span class="muted" style="font-size:0.78rem">${members.length} membro(s)</span>
+                    <div class="block-meta">
+                      <span>${members.length} membro(s)</span>
+                      ${leader ? `<span>· Líder hoje: <strong>${escapeHtml(leader.displayName)}</strong> (${leader.displayPoints} pts)</span>` : ''}
+                    </div>
                   </div>
                   <div style="display:flex;align-items:center;gap:6px">
-                    <span class="friend-code-box" style="font-size:0.8rem;padding:4px 8px">${escapeHtml(g.inviteCode || '')}</span>
-                    <button class="btn btn-ghost btn-sm" data-action="copy-group-code" data-code="${escapeHtml(g.inviteCode || '')}">Copiar convite</button>
-                    <button class="btn btn-danger-ghost btn-sm" data-action="leave-group" data-id="${escapeHtml(g.id)}">Sair</button>
+                    <span class="friend-code-box" style="font-size:0.78rem;padding:4px 8px">${escapeHtml(g.inviteCode || '')}</span>
+                    <button class="btn btn-primary btn-sm" data-action="open-group-detail" data-id="${escapeHtml(g.id)}">Abrir ›</button>
                   </div>
                 </div>
-                ${members.map((m, idx) => renderPeerRow(m, idx, false)).join('')}
               </div>
             `;
           })
@@ -1216,6 +1221,269 @@ function renderSocialTool(state) {
         </form>
         ${groupsHtml}
       </div>
+    </div>
+  `;
+}
+
+function renderFriendDetail(state, friendUid, meEntry, todayKey) {
+  const raw = state.friendProfiles[friendUid];
+  if (!raw) {
+    return `
+      <button class="btn btn-ghost btn-sm" data-action="close-social-detail" style="margin-bottom:12px">← Voltar para Social</button>
+      <div class="empty-state"><p>Perfil do amigo não encontrado ou carregando...</p></div>
+    `;
+  }
+
+  const friend = {
+    ...raw,
+    displayPoints: raw.todayDate === todayKey ? raw.todayPoints || 0 : 0,
+    displayMinutes: raw.todayDate === todayKey ? raw.todayMinutes || 0 : 0
+  };
+  const blocks = Array.isArray(friend.publicBlocks) ? friend.publicBlocks : [];
+  const cheers = state.activeFriendCheers || [];
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
+      <button class="btn btn-ghost btn-sm" data-action="close-social-detail">← Voltar para Social</button>
+      <button class="btn btn-danger-ghost btn-sm" data-action="remove-friend" data-uid="${escapeHtml(friendUid)}">Remover amigo</button>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        <div style="display:flex;align-items:center;gap:12px">
+          ${friend.photoURL ? `<img class="avatar" src="${escapeHtml(friend.photoURL)}" alt="" style="width:44px;height:44px" />` : ''}
+          <div>
+            <h3 class="card-title" style="margin:0;font-size:1.1rem">${escapeHtml(friend.displayName || 'Amigo')}</h3>
+            <div class="block-meta">
+              <span>Código: <code>${escapeHtml(friend.friendCode || '---')}</code></span>
+              <span>· 🔥 ${friend.streak || 0} dias seguidos</span>
+              ${friend.activeTitle ? `<span style="color:var(--primary)">· ▶ ${escapeHtml(friend.activeTitle)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <span class="points-pill" style="font-size:0.88rem;padding:5px 12px">★ ${friend.displayPoints} pts hoje</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-cards" style="margin-bottom:14px">
+      <div class="card">
+        <h3 class="card-title">Comparativo: Você vs. ${escapeHtml(friend.displayName || 'Amigo')}</h3>
+        ${renderHeadToHeadChart(meEntry, friend)}
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">Incentivar ${escapeHtml(friend.displayName || 'Amigo')}</h3>
+        <div class="cheer-bar" style="margin-bottom:10px">
+          <button class="cheer-btn" data-action="cheer-friend" data-uid="${escapeHtml(friendUid)}" data-emoji="👏">👏 Boa!</button>
+          <button class="cheer-btn" data-action="cheer-friend" data-uid="${escapeHtml(friendUid)}" data-emoji="🔥">🔥 Foco!</button>
+          <button class="cheer-btn" data-action="cheer-friend" data-uid="${escapeHtml(friendUid)}" data-emoji="⚡">⚡ Bora!</button>
+          <button class="cheer-btn" data-action="cheer-friend" data-uid="${escapeHtml(friendUid)}" data-emoji="🏆">🏆 Top!</button>
+        </div>
+        <form id="form-friend-cheer" data-uid="${escapeHtml(friendUid)}" style="display:flex;gap:6px">
+          <input class="input" name="cheerMsg" placeholder="Mandar mensagem curta de apoio..." style="padding:7px 10px;font-size:0.84rem" />
+          <button class="btn btn-primary btn-sm" type="submit">Enviar</button>
+        </form>
+        <div class="cheer-feed">
+          ${
+            cheers.length === 0
+              ? `<p class="muted" style="font-size:0.8rem;margin:4px 0 0">Nenhum incentivo ainda. Seja o primeiro!</p>`
+              : cheers
+                  .map(
+                    (c) => `
+                      <div class="cheer-item">
+                        <span>${escapeHtml(c.emoji)} <strong>${escapeHtml(c.fromName)}</strong>${c.message ? `: ${escapeHtml(c.message)}` : ''}</span>
+                        <span class="muted" style="font-size:0.72rem">${formatTimeHM(c.createdAt)}</span>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Atividades de hoje (${blocks.length})</h3>
+      ${
+        blocks.length === 0
+          ? `<p class="muted" style="font-size:0.84rem;margin:0">Nenhuma atividade pública compartilhada hoje.</p>`
+          : `<div class="peer-blocks-list">
+               ${blocks
+                 .map(
+                   (b) => `
+                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
+                       <span>${b.status === 'done' ? '✓' : '○'} <strong>${escapeHtml(b.title)}</strong></span>
+                       <div style="display:flex;align-items:center;gap:6px">
+                         ${renderCategoryPill(b.category)}
+                         <span class="muted">${b.adherence === 'on_time' ? 'No prazo' : b.status === 'done' ? 'Concluído' : 'Pendente'}</span>
+                       </div>
+                     </div>
+                   `
+                 )
+                 .join('')}
+             </div>`
+      }
+    </div>
+  `;
+}
+
+function renderGroupDetail(state, groupId, meEntry, todayKey) {
+  const group = state.groups.find((g) => g.id === groupId);
+  if (!group) {
+    return `
+      <button class="btn btn-ghost btn-sm" data-action="close-social-detail" style="margin-bottom:12px">← Voltar para Social</button>
+      <div class="empty-state"><p>Grupo não encontrado.</p></div>
+    `;
+  }
+
+  const members = (group.memberUids || [])
+    .map((mUid) => {
+      if (mUid === state.profile?.uid) return meEntry;
+      const fp = state.friendProfiles[mUid];
+      return fp ? { ...fp, isMe: false } : { uid: mUid, displayName: 'Membro', todayPoints: 0, todayMinutes: 0 };
+    })
+    .map((p) => ({
+      ...p,
+      displayPoints: p.todayDate === todayKey || p.isMe ? p.todayPoints || 0 : 0,
+      displayMinutes: p.todayDate === todayKey || p.isMe ? p.todayMinutes || 0 : 0
+    }))
+    .sort((a, b) => b.displayPoints - a.displayPoints || b.displayMinutes - a.displayMinutes);
+
+  const tasks = state.activeGroupTasks || [];
+  const cheers = state.activeGroupCheers || [];
+  const myUid = state.profile?.uid || '';
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+      <button class="btn btn-ghost btn-sm" data-action="close-social-detail">← Voltar para Social</button>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="friend-code-box" style="font-size:0.8rem;padding:4px 8px">${escapeHtml(group.inviteCode || '')}</span>
+        <button class="btn btn-ghost btn-sm" data-action="copy-group-code" data-code="${escapeHtml(group.inviteCode || '')}">Copiar convite</button>
+        <button class="btn btn-danger-ghost btn-sm" data-action="leave-group" data-id="${escapeHtml(group.id)}">Sair do grupo</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <h3 class="card-title" style="margin:0;font-size:1.15rem">${escapeHtml(group.name)}</h3>
+          <span class="muted" style="font-size:0.82rem">${members.length} membro(s) · Ranking ao vivo de hoje</span>
+        </div>
+        <button class="btn btn-primary btn-sm" data-action="open-add-group-task" data-id="${escapeHtml(group.id)}">+ Tarefa em grupo</button>
+      </div>
+    </div>
+
+    <div class="grid-cards" style="margin-bottom:14px">
+      <div class="card">
+        <h3 class="card-title">Comparativo do Grupo (Hoje)</h3>
+        ${renderGroupComparisonChart(members)}
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">Mural de Incentivos</h3>
+        <div class="cheer-bar" style="margin-bottom:10px">
+          <button class="cheer-btn" data-action="cheer-group" data-id="${escapeHtml(group.id)}" data-emoji="👏">👏</button>
+          <button class="cheer-btn" data-action="cheer-group" data-id="${escapeHtml(group.id)}" data-emoji="🔥">🔥</button>
+          <button class="cheer-btn" data-action="cheer-group" data-id="${escapeHtml(group.id)}" data-emoji="⚡">⚡</button>
+          <button class="cheer-btn" data-action="cheer-group" data-id="${escapeHtml(group.id)}" data-emoji="💪">💪</button>
+        </div>
+        <form id="form-group-cheer" data-id="${escapeHtml(group.id)}" style="display:flex;gap:6px">
+          <input class="input" name="cheerMsg" placeholder="Mandar mensagem para o grupo..." style="padding:7px 10px;font-size:0.84rem" />
+          <button class="btn btn-primary btn-sm" type="submit">Enviar</button>
+        </form>
+        <div class="cheer-feed">
+          ${
+            cheers.length === 0
+              ? `<p class="muted" style="font-size:0.8rem;margin:4px 0 0">Nenhuma reação no mural ainda.</p>`
+              : cheers
+                  .map(
+                    (c) => `
+                      <div class="cheer-item">
+                        <span>${escapeHtml(c.emoji)} <strong>${escapeHtml(c.fromName)}</strong>${c.message ? `: ${escapeHtml(c.message)}` : ''}</span>
+                        <span class="muted" style="font-size:0.72rem">${formatTimeHM(c.createdAt)}</span>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="stat-row" style="margin-bottom:10px">
+        <h3 class="card-title" style="margin:0">Tarefas & Desafios em Grupo (${tasks.length})</h3>
+        <button class="btn btn-ghost btn-sm" data-action="open-add-group-task" data-id="${escapeHtml(group.id)}">+ Nova tarefa</button>
+      </div>
+      ${
+        tasks.length === 0
+          ? `<p class="muted" style="font-size:0.84rem;margin:0">Nenhuma tarefa compartilhada ainda. Crie um desafio para o grupo!</p>`
+          : `<div class="block-list">
+               ${tasks
+                 .map((t) => {
+                   const doneUids = t.completedBy || [];
+                   const iDone = doneUids.includes(myUid);
+                   const pct = members.length > 0 ? Math.round((doneUids.length / members.length) * 100) : 0;
+                   return `
+                     <div class="block-card ${iDone ? 'is-done' : ''}" style="--cat-color:${getCategoryMeta(t.category).color}">
+                       <div class="block-main">
+                         <div class="block-left" data-action="toggle-group-task" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}">
+                           <button class="check-circle ${iDone ? 'checked' : ''}" type="button">${iDone ? '✓' : ''}</button>
+                           <div class="block-info">
+                             <div class="block-title">${escapeHtml(t.title)}</div>
+                             <div class="block-meta">
+                               ${renderCategoryPill(t.category)}
+                               <span>${t.plannedMinutes || 30}m</span>
+                               <span>· <strong>${doneUids.length}/${members.length}</strong> concluíram (${pct}%)</span>
+                               <span>· por ${escapeHtml(t.createdByName || 'Membro')}</span>
+                             </div>
+                             ${t.notes ? `<p class="muted" style="font-size:0.78rem;margin:4px 0 0">${escapeHtml(t.notes)}</p>` : ''}
+                           </div>
+                         </div>
+                         <div class="block-actions">
+                           <button class="btn btn-ghost btn-sm" data-action="add-group-task-day" data-task-id="${escapeHtml(t.id)}" title="Adicionar ao meu dia">+ Meu dia</button>
+                           ${
+                             t.createdBy === myUid
+                               ? `<button class="link-btn" data-action="delete-group-task" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}" title="Excluir tarefa">✕</button>`
+                               : ''
+                           }
+                         </div>
+                       </div>
+                     </div>
+                   `;
+                 })
+                 .join('')}
+             </div>`
+      }
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Membros & Atividades</h3>
+      ${members
+        .map(
+          (m, idx) => `
+            <div class="leaderboard-row">
+              <div class="leaderboard-main">
+                <div class="leaderboard-left" ${!m.isMe ? `data-action="open-friend-detail" data-uid="${escapeHtml(m.uid)}" style="cursor:pointer;flex:1"` : 'style="flex:1"'}>
+                  <span class="rank-badge ${idx === 0 ? 'top-1' : ''}">${idx + 1}</span>
+                  ${m.photoURL ? `<img class="avatar" src="${escapeHtml(m.photoURL)}" alt="" style="width:28px;height:28px" />` : ''}
+                  <div>
+                    <div style="font-weight:600;font-size:0.9rem">${escapeHtml(m.displayName || 'Membro')}</div>
+                    <div class="block-meta" style="margin-top:2px">
+                      <span>${formatDurationCompact((m.displayMinutes || 0) * 60)} reais</span>
+                      <span>· ${m.streak || 0}d streak</span>
+                      ${m.activeTitle ? `<span style="color:var(--primary)">· ▶ ${escapeHtml(m.activeTitle)}</span>` : ''}
+                    </div>
+                  </div>
+                </div>
+                <span class="points-pill">★ ${m.displayPoints} pts</span>
+              </div>
+            </div>
+          `
+        )
+        .join('')}
     </div>
   `;
 }
@@ -1578,6 +1846,10 @@ export function setExpandedBlockId(id) {
 
 export function setExpandedPeerUid(uid) {
   expandedPeerUid = expandedPeerUid === uid ? null : uid;
+}
+
+export function setActiveSocialDetail(detail) {
+  activeSocialDetail = detail || null;
 }
 
 export function setInlineEditBlockId(id) {

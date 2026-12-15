@@ -144,3 +144,94 @@ export function renderWeeklyBarChart(timeLogs, referenceDateKey = getLocalDateKe
 
   return `<div class="weekly-bars">${barsHtml}</div>`;
 }
+
+/**
+ * Head-to-head horizontal comparison bars (Você vs. Amigo).
+ */
+export function renderHeadToHeadChart(me, friend) {
+  const metrics = [
+    {
+      label: 'Pontos hoje',
+      myVal: me.displayPoints || 0,
+      peerVal: friend.displayPoints || 0,
+      fmt: (v) => `${v} pts`
+    },
+    {
+      label: 'Tempo focado',
+      myVal: me.displayMinutes || 0,
+      peerVal: friend.displayMinutes || 0,
+      fmt: (v) => formatDurationCompact(v * 60)
+    },
+    {
+      label: 'Blocos feitos',
+      myVal: me.todayDoneCount || 0,
+      peerVal: friend.todayDoneCount || 0,
+      fmt: (v) => `${v}`
+    },
+    {
+      label: 'Streak',
+      myVal: me.streak || 0,
+      peerVal: friend.streak || 0,
+      fmt: (v) => `${v}d`
+    }
+  ];
+
+  return `
+    <div class="h2h-chart">
+      <div class="h2h-legend">
+        <span><span class="donut-dot" style="background:var(--primary);display:inline-block"></span> Você</span>
+        <span><span class="donut-dot" style="background:var(--success);display:inline-block"></span> ${escapeHtml(friend.displayName || 'Amigo')}</span>
+      </div>
+      ${metrics
+        .map((m) => {
+          const max = Math.max(1, m.myVal, m.peerVal);
+          const myPct = Math.round((m.myVal / max) * 100);
+          const peerPct = Math.round((m.peerVal / max) * 100);
+          return `
+            <div class="h2h-row">
+              <div class="h2h-label">${escapeHtml(m.label)}</div>
+              <div class="h2h-bars">
+                <div class="h2h-bar-line">
+                  <div class="h2h-track"><div class="h2h-fill-me" style="width:${myPct}%"></div></div>
+                  <span class="h2h-num">${escapeHtml(m.fmt(m.myVal))}</span>
+                </div>
+                <div class="h2h-bar-line">
+                  <div class="h2h-track"><div class="h2h-fill-peer" style="width:${peerPct}%"></div></div>
+                  <span class="h2h-num">${escapeHtml(m.fmt(m.peerVal))}</span>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+/**
+ * Group horizontal comparison chart (points & real time per member).
+ */
+export function renderGroupComparisonChart(members) {
+  if (!members || members.length === 0) return '';
+  const maxPts = Math.max(10, ...members.map((m) => m.displayPoints || 0));
+
+  return `
+    <div class="group-chart">
+      ${members
+        .map((m) => {
+          const pts = m.displayPoints || 0;
+          const pct = Math.round((pts / maxPts) * 100);
+          return `
+            <div class="group-chart-row">
+              <div class="group-chart-name">${escapeHtml(m.displayName || 'Membro')}</div>
+              <div class="h2h-track" style="flex:1">
+                <div class="${m.isMe ? 'h2h-fill-me' : 'h2h-fill-peer'}" style="width:${pct}%"></div>
+              </div>
+              <div class="h2h-num">${pts} pts · ${formatDurationCompact((m.displayMinutes || 0) * 60)}</div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}

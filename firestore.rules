@@ -18,6 +18,13 @@ service cloud.firestore {
     match /profiles/{userId} {
       allow read: if isSignedIn();
       allow write: if isOwner(userId);
+
+      // Incentivos / reações rápidas de amigos
+      match /cheers/{cheerId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.fromUid == request.auth.uid;
+        allow delete: if isOwner(userId) || (isSignedIn() && resource.data.fromUid == request.auth.uid);
+      }
     }
 
     // Índice de códigos curtos de amigo (ex.: DF4A92 -> uid)
@@ -35,6 +42,18 @@ service cloud.firestore {
         && request.auth.uid in request.resource.data.memberUids;
       allow update: if isSignedIn();
       allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+
+      // Tarefas / desafios compartilhados do grupo
+      match /tasks/{taskId} {
+        allow read, write: if isSignedIn();
+      }
+
+      // Mural de incentivos do grupo
+      match /cheers/{cheerId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.fromUid == request.auth.uid;
+        allow delete: if isSignedIn() && resource.data.fromUid == request.auth.uid;
+      }
     }
 
     // Índice de códigos de convite de grupos

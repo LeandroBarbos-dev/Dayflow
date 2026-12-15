@@ -44,6 +44,9 @@ class DayflowStore {
       profile: null,
       friendProfiles: {},
       groups: [],
+      activeGroupTasks: [],
+      activeGroupCheers: [],
+      activeFriendCheers: [],
       preferences: {
         viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages'
       },
@@ -54,6 +57,7 @@ class DayflowStore {
     this.unsubscribes = [];
     this.unsubDay = null;
     this.peerUnsubs = new Map();
+    this.detailUnsubs = [];
     this.syncTimer = null;
     this.userMeta = { displayName: 'Usuário', photoURL: '' };
   }
@@ -258,6 +262,7 @@ class DayflowStore {
       unsub();
     }
     this.peerUnsubs.clear();
+    this.clearDetailSubscriptions();
     this.uid = null;
     this.state.dayBlocks = [];
     this.state.activeSession = null;
@@ -1102,6 +1107,141 @@ class DayflowStore {
     if (!db || !this.uid) return;
     await updateDoc(doc(db, 'groups', groupId), {
       memberUids: arrayRemove(this.uid)
+    });
+  }
+
+  clearDetailSubscriptions() {
+    this.detailUnsubs.forEach((u) => u());
+    this.detailUnsubs = [];
+    this.state.activeGroupTasks = [];
+    this.state.activeGroupCheers = [];
+    this.state.activeFriendCheers = [];
+  }
+
+  subscribeGroupDetail(groupId) {
+    this.clearDetailSubscriptions();
+    const db = getDb();
+    if (!db || !groupId) return;
+
+    const tasksQ = query(
+      collection(db, 'groups', groupId, 'tasks'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    this.detailUnsubs.push(
+      onSnapshot(tasksQ, (snap) => {
+        this.state.activeGroupTasks = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+
+    const cheersQ = query(
+      collection(db, 'groups', groupId, 'cheers'),
+      orderBy('createdAt', 'desc'),
+      limit(30)
+    );
+    this.detailUnsubs.push(
+      onSnapshot(cheersQ, (snap) => {
+        this.state.activeGroupCheers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+  }
+
+  subscribeFriendDetail(friendUid) {
+    this.clearDetailSubscriptions();
+    const db = getDb();
+    if (!db || !friendUid) return;
+
+    const cheersQ = query(
+      collection(db, 'profiles', friendUid, 'cheers'),
+      orderBy('createdAt', 'desc'),
+      limit(20)
+    );
+    this.detailUnsubs.push(
+      onSnapshot(cheersQ, (snap) => {
+        this.state.activeFriendCheers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+  }
+
+  async saveGroupTask(groupId, task) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return;
+    const id = task.id || generateId('gtask');
+    await setDoc(doc(db, 'groups', groupId, 'tasks', id), {
+      id,
+      title: String(task.title || '').trim(),
+      category: sanitizeCategory(task.category || 'projetos'),
+      plannedMinutes: Number(task.plannedMinutes) || 30,
+      notes: String(task.notes || '').trim(),
+      createdBy: task.createdBy || this.uid,
+      createdByName: task.createdByName || this.userMeta.displayName,
+      completedBy: Array.isArray(task.completedBy) ? task.completedBy : [],
+      createdAt: task.createdAt || Date.now(),
+      updatedAt: Date.now()
+    });
+  }
+
+  async toggleGroupTaskDone(groupId, taskId) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return;
+    const task = this.state.activeGroupTasks.find((t) => t.id === taskId);
+    if (!task) return;
+    const doneSet = new Set(task.completedBy || []);
+    if (doneSet.has(this.uid)) {
+      doneSet.delete(this.uid);
+    } else {
+      doneSet.add(this.uid);
+    }
+    await updateDoc(doc(db, 'groups', groupId, 'tasks', taskId), {
+      completedBy: [...doneSet],
+      updatedAt: Date.now()
+    });
+  }
+
+  async deleteGroupTask(groupId, taskId) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return;
+    await deleteDoc(doc(db, 'groups', groupId, 'tasks', taskId));
+  }
+
+  async addGroupTaskToMyDay(task) {
+    if (!task) return null;
+    return this.addBlock({
+      title: task.title,
+      category: task.category || 'projetos',
+      plannedMinutes: task.plannedMinutes || 30,
+      notes: task.notes || `Desafio do grupo (${task.createdByName || 'grupo'})`
+    });
+  }
+
+  async sendGroupCheer(groupId, emoji = '👏', message = '') {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return;
+    const id = generateId('chr');
+    await setDoc(doc(db, 'groups', groupId, 'cheers', id), {
+      id,
+      fromUid: this.uid,
+      fromName: this.userMeta.displayName,
+      emoji,
+      message: String(message || '').trim(),
+      createdAt: Date.now()
+    });
+  }
+
+  async sendFriendCheer(friendUid, emoji = '👏', message = '') {
+    const db = getDb();
+    if (!db || !this.uid || !friendUid) return;
+    const id = generateId('chr');
+    await setDoc(doc(db, 'profiles', friendUid, 'cheers', id), {
+      id,
+      fromUid: this.uid,
+      fromName: this.userMeta.displayName,
+      emoji,
+      message: String(message || '').trim(),
+      createdAt: Date.now()
     });
   }
 

@@ -535,3 +535,32 @@ export function openGroupModal() {
      </form>`
   );
 }
+
+export function openGroupTaskModal(groupId) {
+  openModal(
+    'Nova Tarefa / Desafio em Grupo',
+    `<form id="form-group-task" class="modern-form" data-group-id="${escapeHtml(groupId)}">
+       <div class="form-section">
+         <div class="form-section-title">Atividade em grupo</div>
+         <div class="form-group" style="margin-bottom:10px">
+           <input class="input input-lg" name="title" required placeholder="Ex: 30min de leitura, Treino do dia, Revisão..." />
+         </div>
+         ${renderCategoryChips('projetos')}
+       </div>
+
+       <div class="form-section">
+         <div class="form-section-title">Duração sugerida</div>
+         ${renderDurationPresets(30, 'plannedMinutes')}
+       </div>
+
+       <div class="form-section">
+         <div class="form-section-title">Descrição curta (opcional)</div>
+         <textarea class="textarea" name="notes" rows="2" placeholder="Regra ou detalhe do desafio para o grupo..."></textarea>
+       </div>
+
+       <button class="btn btn-primary btn-lg btn-full" type="submit">Publicar no grupo</button>
+     </form>`
+  );
+
+  bindInteractiveFormControls();
+}

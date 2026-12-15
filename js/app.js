@@ -27,11 +27,13 @@ import {
   openManualLogModal,
   openCompleteWithTimeModal,
   openGroupModal,
+  openGroupTaskModal,
   openAIModal,
   openSettingsModal,
   closeModal,
   setExpandedBlockId,
   setExpandedPeerUid,
+  setActiveSocialDetail,
   setInlineEditBlockId,
   setInsightsRange,
   createSubtaskFromInput
@@ -370,13 +372,54 @@ function bindGlobalEvents() {
       openGroupModal();
     } else if (action === 'leave-group') {
       await store.leaveGroup(id);
+      store.clearDetailSubscriptions();
+      setActiveSocialDetail(null);
       showToast('Você saiu do grupo.');
     } else if (action === 'remove-friend') {
       await store.removeFriend(target.dataset.uid);
+      store.clearDetailSubscriptions();
+      setActiveSocialDetail(null);
       showToast('Amigo removido.');
     } else if (action === 'toggle-peer-expand') {
       setExpandedPeerUid(target.dataset.uid);
       renderCurrentView(store.state);
+    } else if (action === 'open-friend-detail') {
+      const fUid = target.dataset.uid;
+      if (fUid) {
+        store.subscribeFriendDetail(fUid);
+        setActiveSocialDetail({ type: 'friend', uid: fUid });
+        renderCurrentView(store.state);
+      }
+    } else if (action === 'open-group-detail') {
+      if (e.target.closest('button[data-action="copy-group-code"]')) return;
+      if (id) {
+        store.subscribeGroupDetail(id);
+        setActiveSocialDetail({ type: 'group', id });
+        renderCurrentView(store.state);
+      }
+    } else if (action === 'close-social-detail') {
+      store.clearDetailSubscriptions();
+      setActiveSocialDetail(null);
+      renderCurrentView(store.state);
+    } else if (action === 'open-add-group-task') {
+      openGroupTaskModal(id);
+    } else if (action === 'toggle-group-task') {
+      await store.toggleGroupTaskDone(target.dataset.groupId, target.dataset.taskId);
+    } else if (action === 'delete-group-task') {
+      await store.deleteGroupTask(target.dataset.groupId, target.dataset.taskId);
+      showToast('Tarefa removida do grupo.');
+    } else if (action === 'add-group-task-day') {
+      const task = store.state.activeGroupTasks.find((t) => t.id === target.dataset.taskId);
+      if (task) {
+        await store.addGroupTaskToMyDay(task);
+        showToast(`"${task.title}" adicionada ao seu dia!`);
+      }
+    } else if (action === 'cheer-friend') {
+      await store.sendFriendCheer(target.dataset.uid, target.dataset.emoji || '👏');
+      showToast('Incentivo enviado!');
+    } else if (action === 'cheer-group') {
+      await store.sendGroupCheer(id, target.dataset.emoji || '👏');
+      showToast('Reação enviada no mural!');
     }
   });
 
@@ -459,6 +502,22 @@ function bindGlobalEvents() {
       } catch (err) {
         showToast(err?.message || 'Erro ao entrar no grupo.', { isError: true });
       }
+    } else if (e.target.id === 'form-friend-cheer') {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const msg = String(fd.get('cheerMsg') || '').trim();
+      if (!msg) return;
+      await store.sendFriendCheer(e.target.dataset.uid, '💬', msg);
+      e.target.reset();
+      showToast('Incentivo enviado!');
+    } else if (e.target.id === 'form-group-cheer') {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const msg = String(fd.get('cheerMsg') || '').trim();
+      if (!msg) return;
+      await store.sendGroupCheer(e.target.dataset.id, '💬', msg);
+      e.target.reset();
+      showToast('Mensagem enviada no mural!');
     }
   });
 
@@ -541,7 +600,8 @@ function bindGlobalEvents() {
         'form-note',
         'form-manual-log',
         'form-complete-time',
-        'form-create-group'
+        'form-create-group',
+        'form-group-task'
       ].includes(form.id)
     ) {
       return;
@@ -735,6 +795,16 @@ function bindGlobalEvents() {
       } catch (err) {
         showToast(err?.message || 'Erro ao criar grupo.', { isError: true });
       }
+    } else if (form.id === 'form-group-task') {
+      const groupId = form.dataset.groupId;
+      await store.saveGroupTask(groupId, {
+        title: String(fd.get('title') || ''),
+        category: String(fd.get('category') || 'projetos'),
+        plannedMinutes: Number(fd.get('plannedMinutes') || 30),
+        notes: String(fd.get('notes') || '')
+      });
+      closeModal();
+      showToast('Tarefa publicada no grupo!');
     }
   });
 
