@@ -11,7 +11,8 @@ import {
   orderBy,
   limit,
   arrayUnion,
-  arrayRemove
+  arrayRemove,
+  deleteField
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
 import {
@@ -350,6 +351,8 @@ class DayflowStore {
       order: current.length,
       goalId: goalId || '',
       workoutId: workoutId || '',
+      groupId: arguments[0]?.groupId || '',
+      groupTaskId: arguments[0]?.groupTaskId || '',
       exerciseProgress: {},
       notes: (notes || '').trim(),
       aiFootnote: (aiFootnote || '').trim(),
@@ -504,19 +507,30 @@ class DayflowStore {
 
     await this.updateBlock(blockId, { status: 'active' });
 
+    const startTime = Date.now();
     const activeRef = doc(db, 'users', this.uid, 'meta', 'activeSession');
     await setDoc(activeRef, {
       blockId: block.id,
       date: this.state.selectedDate,
       title: block.title,
       category: block.category,
-      startTime: Date.now()
+      groupId: block.groupId || '',
+      groupTaskId: block.groupTaskId || '',
+      startTime
     });
+
+    if (block.groupId && block.groupTaskId) {
+      await this.setGroupTaskActiveMember(block.groupId, block.groupTaskId, startTime);
+    }
   }
 
   async clearActiveSession() {
     const db = getDb();
     if (!db || !this.uid) return;
+    const session = this.state.activeSession;
+    if (session?.groupId && session?.groupTaskId) {
+      await this.clearGroupTaskActiveMember(session.groupId, session.groupTaskId);
+    }
     await deleteDoc(doc(db, 'users', this.uid, 'meta', 'activeSession'));
   }
 
@@ -541,6 +555,13 @@ class DayflowStore {
       durationSeconds,
       createdAt: endTime
     });
+
+    if (session.groupId && session.groupTaskId && markDone) {
+      await updateDoc(doc(db, 'groups', session.groupId, 'tasks', session.groupTaskId), {
+        completedBy: arrayUnion(this.uid),
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
 
     await this.clearActiveSession();
 
@@ -1207,14 +1228,45 @@ class DayflowStore {
     await deleteDoc(doc(db, 'groups', groupId, 'tasks', taskId));
   }
 
-  async addGroupTaskToMyDay(task) {
+  async addGroupTaskToMyDay(groupId, task, { autoStart = false } = {}) {
     if (!task) return null;
-    return this.addBlock({
-      title: task.title,
-      category: task.category || 'projetos',
-      plannedMinutes: task.plannedMinutes || 30,
-      notes: task.notes || `Desafio do grupo (${task.createdByName || 'grupo'})`
-    });
+    const existing = this.state.dayBlocks.find((b) => b.groupTaskId === task.id);
+    const block =
+      existing ||
+      (await this.addBlock({
+        title: task.title,
+        category: task.category || 'projetos',
+        plannedMinutes: task.plannedMinutes || 30,
+        groupId,
+        groupTaskId: task.id,
+        notes: task.notes || `Desafio do grupo (${task.createdByName || 'grupo'})`
+      }));
+
+    if (autoStart && block) {
+      await this.startBlockSession(block.id);
+    }
+    return block;
+  }
+
+  async setGroupTaskActiveMember(groupId, taskId, startTime = Date.now()) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId || !taskId) return;
+    await updateDoc(doc(db, 'groups', groupId, 'tasks', taskId), {
+      [`activeSessions.${this.uid}`]: {
+        uid: this.uid,
+        displayName: this.userMeta.displayName,
+        photoURL: this.userMeta.photoURL || '',
+        startTime
+      }
+    }).catch(() => {});
+  }
+
+  async clearGroupTaskActiveMember(groupId, taskId) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId || !taskId) return;
+    await updateDoc(doc(db, 'groups', groupId, 'tasks', taskId), {
+      [`activeSessions.${this.uid}`]: deleteField()
+    }).catch(() => {});
   }
 
   async sendGroupCheer(groupId, emoji = '👏', message = '') {

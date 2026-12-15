@@ -1150,6 +1150,25 @@ html, body {
   font-size: 0.82rem;
 }
 
+.live-members-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.live-member-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .drag-handle {
   color: var(--text-muted);
   cursor: grab;

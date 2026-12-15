@@ -210,9 +210,18 @@ export function updateTopbarAndBanner(state) {
 
 export function updateActiveTimerDisplay(state) {
   const timerEl = document.getElementById('active-timer');
-  if (!timerEl || !state.activeSession) return;
-  const elapsed = Math.max(0, Math.floor((Date.now() - state.activeSession.startTime) / 1000));
-  timerEl.textContent = formatTimerClock(elapsed);
+  if (timerEl && state.activeSession) {
+    const elapsed = Math.max(0, Math.floor((Date.now() - state.activeSession.startTime) / 1000));
+    timerEl.textContent = formatTimerClock(elapsed);
+  }
+
+  // Also tick any live group task member timers visible on screen
+  document.querySelectorAll('[data-live-since]').forEach((el) => {
+    const since = Number(el.dataset.liveSince || 0);
+    if (!since) return;
+    const secs = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    el.textContent = formatTimerClock(secs);
+  });
 }
 
 export function renderCurrentView(state) {
@@ -1426,8 +1435,28 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
                    const doneUids = t.completedBy || [];
                    const iDone = doneUids.includes(myUid);
                    const pct = members.length > 0 ? Math.round((doneUids.length / members.length) * 100) : 0;
+                   const activeList = Object.values(t.activeSessions || {}).filter((s) => s && s.startTime);
+                   const iAmActive = activeList.some((s) => s.uid === myUid);
+
+                   const livePillsHtml = activeList.length
+                     ? `<div class="live-members-row">
+                          ${activeList
+                            .map((s) => {
+                              const elapsed = Math.max(0, Math.floor((Date.now() - s.startTime) / 1000));
+                              return `
+                                <span class="live-member-pill">
+                                  <span class="pulse-dot" style="width:7px;height:7px;box-shadow:none"></span>
+                                  <span>${escapeHtml(s.displayName || 'Membro')}</span>
+                                  <strong data-live-since="${s.startTime}">${formatTimerClock(elapsed)}</strong>
+                                </span>
+                              `;
+                            })
+                            .join('')}
+                        </div>`
+                     : '';
+
                    return `
-                     <div class="block-card ${iDone ? 'is-done' : ''}" style="--cat-color:${getCategoryMeta(t.category).color}">
+                     <div class="block-card ${iDone ? 'is-done' : ''} ${activeList.length ? 'is-active' : ''}" style="--cat-color:${getCategoryMeta(t.category).color}">
                        <div class="block-main">
                          <div class="block-left" data-action="toggle-group-task" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}">
                            <button class="check-circle ${iDone ? 'checked' : ''}" type="button">${iDone ? '✓' : ''}</button>
@@ -1439,11 +1468,17 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
                                <span>· <strong>${doneUids.length}/${members.length}</strong> concluíram (${pct}%)</span>
                                <span>· por ${escapeHtml(t.createdByName || 'Membro')}</span>
                              </div>
+                             ${livePillsHtml}
                              ${t.notes ? `<p class="muted" style="font-size:0.78rem;margin:4px 0 0">${escapeHtml(t.notes)}</p>` : ''}
                            </div>
                          </div>
                          <div class="block-actions">
-                           <button class="btn btn-ghost btn-sm" data-action="add-group-task-day" data-task-id="${escapeHtml(t.id)}" title="Adicionar ao meu dia">+ Meu dia</button>
+                           ${
+                             iAmActive
+                               ? `<button class="btn btn-success btn-sm" data-action="finish-active">Finalizar</button>`
+                               : `<button class="btn btn-primary btn-sm" data-action="start-group-task" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}" title="Iniciar agora e mostrar ao grupo">▶ Iniciar</button>`
+                           }
+                           <button class="btn btn-ghost btn-sm" data-action="add-group-task-day" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}" title="Adicionar ao meu dia">+ Dia</button>
                            ${
                              t.createdBy === myUid
                                ? `<button class="link-btn" data-action="delete-group-task" data-group-id="${escapeHtml(group.id)}" data-task-id="${escapeHtml(t.id)}" title="Excluir tarefa">✕</button>`

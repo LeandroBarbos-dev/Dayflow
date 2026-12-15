@@ -411,8 +411,14 @@ function bindGlobalEvents() {
     } else if (action === 'add-group-task-day') {
       const task = store.state.activeGroupTasks.find((t) => t.id === target.dataset.taskId);
       if (task) {
-        await store.addGroupTaskToMyDay(task);
+        await store.addGroupTaskToMyDay(target.dataset.groupId, task, { autoStart: false });
         showToast(`"${task.title}" adicionada ao seu dia!`);
+      }
+    } else if (action === 'start-group-task') {
+      const task = store.state.activeGroupTasks.find((t) => t.id === target.dataset.taskId);
+      if (task) {
+        await store.addGroupTaskToMyDay(target.dataset.groupId, task, { autoStart: true });
+        showToast(`Iniciada! O grupo já vê você em atividade.`);
       }
     } else if (action === 'cheer-friend') {
       await store.sendFriendCheer(target.dataset.uid, target.dataset.emoji || '👏');
@@ -839,7 +845,7 @@ function startApp() {
   });
 
   setInterval(() => {
-    if (store.state.activeSession) {
+    if (store.state.activeSession || document.querySelector('[data-live-since]')) {
       updateActiveTimerDisplay(store.state);
     }
   }, 1000);
