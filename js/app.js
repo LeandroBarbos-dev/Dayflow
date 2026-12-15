@@ -38,12 +38,103 @@ import {
   setExpandedPeerUid,
   setActiveSocialDetail,
   setGroupRankRange,
+  setActiveNoteEditorId,
+  getActiveNoteEditorId,
+  setNoteEditorMode,
   setInlineEditBlockId,
   setInsightsRange,
   createSubtaskFromInput
 } from './ui.js';
 
 let currentUser = null;
+let noteAutoSaveTimer = null;
+
+async function saveCurrentNoteFromEditor({ silent = false } = {}) {
+  const card = document.querySelector('.note-editor-card');
+  if (!card) return null;
+  const titleEl = document.getElementById('note-editor-title');
+  const catEl = document.getElementById('note-editor-category');
+  const contentEl = document.getElementById('note-editor-content');
+  const statusEl = document.getElementById('note-editor-status');
+
+  const currentId = card.dataset.noteId;
+  const existing = currentId && currentId !== 'new' ? store.state.notes.find((n) => n.id === currentId) : null;
+
+  const title = String(titleEl?.value || '').trim();
+  const content = contentEl ? contentEl.value : existing?.content || '';
+  const category = String(catEl?.value || existing?.category || 'outros');
+
+  if (!title && !content.trim()) {
+    return null;
+  }
+
+  if (statusEl) statusEl.textContent = 'Salvando...';
+  const saved = await store.saveNote({
+    id: existing?.id || undefined,
+    createdAt: existing?.createdAt,
+    aiFootnote: existing?.aiFootnote || '',
+    title: title || 'Sem título',
+    category,
+    content
+  });
+
+  if (saved?.id) {
+    card.dataset.noteId = saved.id;
+    setActiveNoteEditorId(saved.id);
+  }
+  const nowHM = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  if (statusEl) statusEl.textContent = `Salvo às ${nowHM}`;
+  if (!silent) showToast('Nota salva!');
+  return saved;
+}
+
+function applyMarkdownFormat(fmt) {
+  const ta = document.getElementById('note-editor-content');
+  if (!ta) return;
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  const val = ta.value;
+  const selected = val.slice(start, end);
+
+  let insert = '';
+  let cursorOffset = 0;
+
+  if (fmt === 'bold') {
+    insert = `**${selected || 'texto'}**`;
+    cursorOffset = selected ? insert.length : 2;
+  } else if (fmt === 'italic') {
+    insert = `*${selected || 'texto'}*`;
+    cursorOffset = selected ? insert.length : 1;
+  } else if (fmt === 'code') {
+    insert = `\`${selected || 'código'}\``;
+    cursorOffset = selected ? insert.length : 1;
+  } else if (fmt === 'h2') {
+    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n## ' : '## ';
+    insert = `${prefix}${selected || 'Título'}`;
+    cursorOffset = insert.length;
+  } else if (fmt === 'list') {
+    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n- ' : '- ';
+    insert = `${prefix}${selected || 'Item'}`;
+    cursorOffset = insert.length;
+  } else if (fmt === 'check') {
+    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n- [ ] ' : '- [ ] ';
+    insert = `${prefix}${selected || 'Tarefa'}`;
+    cursorOffset = insert.length;
+  } else if (fmt === 'quote') {
+    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n> ' : '> ';
+    insert = `${prefix}${selected || 'Citação'}`;
+    cursorOffset = insert.length;
+  } else if (fmt === 'hr') {
+    insert = `${start > 0 && val[start - 1] !== '\n' ? '\n' : ''}---\n`;
+    cursorOffset = insert.length;
+  }
+
+  ta.value = val.slice(0, start) + insert + val.slice(end);
+  ta.focus();
+  const nextPos = start + cursorOffset;
+  ta.setSelectionRange(nextPos, nextPos);
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
@@ -264,11 +355,44 @@ function bindGlobalEvents() {
       setCurrentView('today');
       if (added) showToast(`Treino "${added.title}" adicionado ao dia!`);
     } else if (action === 'open-add-note') {
-      openNoteModal();
+      setActiveNoteEditorId('new');
+      setNoteEditorMode('write');
+      renderCurrentView(store.state);
+      document.getElementById('note-editor-title')?.focus();
+    } else if (action === 'open-note-editor') {
+      if (e.target.closest('button[data-action="ai-footnote-note"], button[data-action="delete-note"]')) return;
+      setActiveNoteEditorId(id);
+      setNoteEditorMode('write');
+      renderCurrentView(store.state);
+    } else if (action === 'close-note-editor') {
+      if (noteAutoSaveTimer) {
+        clearTimeout(noteAutoSaveTimer);
+        noteAutoSaveTimer = null;
+      }
+      await saveCurrentNoteFromEditor({ silent: true });
+      setActiveNoteEditorId(null);
+      renderCurrentView(store.state);
+    } else if (action === 'set-note-mode') {
+      if (noteAutoSaveTimer) {
+        clearTimeout(noteAutoSaveTimer);
+        noteAutoSaveTimer = null;
+      }
+      await saveCurrentNoteFromEditor({ silent: true });
+      setNoteEditorMode(target.dataset.mode);
+      renderCurrentView(store.state);
+    } else if (action === 'save-note-editor') {
+      if (noteAutoSaveTimer) {
+        clearTimeout(noteAutoSaveTimer);
+        noteAutoSaveTimer = null;
+      }
+      await saveCurrentNoteFromEditor({ silent: false });
     } else if (action === 'edit-note') {
       const note = store.state.notes.find((n) => n.id === id);
       if (note) openNoteModal(note);
     } else if (action === 'delete-note') {
+      if (getActiveNoteEditorId() === id) {
+        setActiveNoteEditorId(null);
+      }
       await store.deleteNote(id);
       showToast('Nota excluída.');
     } else if (action === 'ai-footnote-note') {
@@ -469,6 +593,14 @@ function bindGlobalEvents() {
     }
   });
 
+  // Note editor formatting toolbar clicks
+  document.getElementById('view-container')?.addEventListener('click', (e) => {
+    const fmtBtn = e.target.closest('[data-md-fmt]');
+    if (fmtBtn) {
+      applyMarkdownFormat(fmtBtn.dataset.mdFmt);
+    }
+  });
+
   // Delegated checkbox & form submits in views
   document.getElementById('view-container')?.addEventListener('change', async (e) => {
     const target = e.target;
@@ -479,15 +611,48 @@ function bindGlobalEvents() {
     } else if (target.dataset.action === 'toggle-share-titles') {
       await store.setShareTitles(target.checked);
       showToast(target.checked ? 'Títulos compartilhados no Social.' : 'Modo privado: apenas números compartilhados.');
+    } else if (target.id === 'note-editor-category') {
+      await saveCurrentNoteFromEditor({ silent: true });
+    } else if (target.dataset.mdCheckLine !== undefined) {
+      const lineIdx = Number(target.dataset.mdCheckLine);
+      const noteId = getActiveNoteEditorId();
+      const note = noteId && noteId !== 'new' ? store.state.notes.find((n) => n.id === noteId) : null;
+      if (note) {
+        const lines = String(note.content || '').split(/\r?\n/);
+        if (lines[lineIdx] !== undefined) {
+          lines[lineIdx] = target.checked
+            ? lines[lineIdx].replace(/^(\s*[-*]\s+)\[ \]/, '$1[x]')
+            : lines[lineIdx].replace(/^(\s*[-*]\s+)\[[xX]\]/, '$1[ ]');
+          await store.saveNote({ ...note, content: lines.join('\n') });
+        }
+      }
     }
   });
 
-  // Live search filtering
+  // Live search filtering + Note Editor auto-save
   document.getElementById('view-container')?.addEventListener('input', (e) => {
     const searchInput = e.target.closest('input[data-search-view]');
-    if (!searchInput) return;
-    setSearchQuery(searchInput.dataset.searchView, searchInput.value);
-    renderCurrentView(store.state);
+    if (searchInput) {
+      setSearchQuery(searchInput.dataset.searchView, searchInput.value);
+      renderCurrentView(store.state);
+      return;
+    }
+
+    if (e.target.id === 'note-editor-title' || e.target.id === 'note-editor-content') {
+      const content = document.getElementById('note-editor-content')?.value || '';
+      const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+      const countsEl = document.getElementById('note-editor-counts');
+      if (countsEl) {
+        countsEl.textContent = `${words} palavra(s) · ${content.length} caracteres`;
+      }
+      const statusEl = document.getElementById('note-editor-status');
+      if (statusEl) statusEl.textContent = 'Alterações pendentes...';
+
+      if (noteAutoSaveTimer) clearTimeout(noteAutoSaveTimer);
+      noteAutoSaveTimer = setTimeout(() => {
+        saveCurrentNoteFromEditor({ silent: true });
+      }, 900);
+    }
   });
 
   document.getElementById('view-container')?.addEventListener('submit', async (e) => {

@@ -10,6 +10,7 @@ import {
   formatRecurrenceLabel,
   getLocalDateKey,
   escapeHtml,
+  renderSimpleMarkdown,
   generateId
 } from './utils.js';
 import {
@@ -67,6 +68,8 @@ export {
 let currentView = 'today';
 let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'social' | 'ai'
 let activeSocialDetail = null; // { type: 'friend', uid } | { type: 'group', id } | null
+let activeNoteEditorId = null; // null | 'new' | noteId
+let noteEditorMode = 'write'; // 'write' | 'preview'
 let groupRankRange = 'today'; // 'today' | '7d'
 let expandedBlockId = null;
 let expandedPeerUid = null;
@@ -237,6 +240,10 @@ export function renderCurrentView(state) {
   if (!container) return;
 
   const activeEl = document.activeElement;
+  if (activeEl?.id === 'note-editor-title' || activeEl?.id === 'note-editor-content') {
+    return;
+  }
+
   const focusedSearchView = activeEl?.dataset?.searchView || null;
   const caretPos = focusedSearchView ? activeEl.selectionStart : null;
 
@@ -943,9 +950,13 @@ function renderWorkoutsTool(state) {
 }
 
 function renderNotesTool(state) {
+  if (activeNoteEditorId) {
+    return renderNoteEditorView(state);
+  }
+
   const query = searchQueries.notes;
   const filtered = state.notes.filter((n) => {
-    const cat = getCategoryMeta(n.category);
+    const cat = getCategoryMeta(n.category, store.getExtraCategories());
     return matchesQuery(query, n.title, n.content, n.aiFootnote, cat.label);
   });
 
@@ -959,7 +970,7 @@ function renderNotesTool(state) {
            ${filtered
              .map(
                (n) => `
-                 <div class="card">
+                 <div class="card clickable-card" data-action="open-note-editor" data-id="${escapeHtml(n.id)}">
                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
                      <h3 class="card-title" style="margin:0">${escapeHtml(n.title)}</h3>
                      ${renderCategoryPill(n.category)}
@@ -969,7 +980,7 @@ function renderNotesTool(state) {
                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
                      <button class="btn btn-ghost btn-sm" data-action="ai-footnote-note" data-id="${escapeHtml(n.id)}" title="Gerar resumo curto (nota de rodapé) com IA">✦ Resumo</button>
                      <div style="display:flex;gap:6px">
-                       <button class="btn btn-ghost btn-sm" data-action="edit-note" data-id="${escapeHtml(n.id)}">Editar</button>
+                       <button class="btn btn-ghost btn-sm" data-action="open-note-editor" data-id="${escapeHtml(n.id)}">Abrir editor ›</button>
                        <button class="btn btn-danger-ghost btn-sm" data-action="delete-note" data-id="${escapeHtml(n.id)}">Excluir</button>
                      </div>
                    </div>
@@ -981,11 +992,93 @@ function renderNotesTool(state) {
 
   return `
     <div class="section-header" style="margin-bottom:10px">
-      <h3 style="margin:0;font-size:1.02rem">Notas Rápidas & Referências</h3>
+      <h3 style="margin:0;font-size:1.02rem">Notas & Documentos Rápidos</h3>
       <button class="btn btn-primary btn-sm" data-action="open-add-note">+ Nova nota</button>
     </div>
     ${renderSearchBar('notes', 'Buscar notas por palavra-chave ou número...')}
     ${cards}
+  `;
+}
+
+function renderNoteEditorView(state) {
+  const existing =
+    activeNoteEditorId !== 'new'
+      ? state.notes.find((n) => n.id === activeNoteEditorId)
+      : null;
+
+  const title = existing?.title || '';
+  const category = existing?.category || 'outros';
+  const content = existing?.content || '';
+  const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+  const chars = content.length;
+
+  return `
+    <div class="note-editor-card" data-note-id="${escapeHtml(existing?.id || 'new')}">
+      <div class="editor-header">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="close-note-editor">← Notas</button>
+          <select class="select" id="note-editor-category" style="width:auto;padding:5px 9px;font-size:0.82rem">
+            ${categoryOptions(category)}
+          </select>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <div class="segmented-tabs" style="margin:0;padding:3px">
+            <button type="button" class="segmented-tab ${noteEditorMode === 'write' ? 'active' : ''}" data-action="set-note-mode" data-mode="write" style="padding:5px 10px;font-size:0.78rem">Editar</button>
+            <button type="button" class="segmented-tab ${noteEditorMode === 'preview' ? 'active' : ''}" data-action="set-note-mode" data-mode="preview" style="padding:5px 10px;font-size:0.78rem">Visualizar</button>
+          </div>
+          ${
+            existing
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ai-footnote-note" data-id="${escapeHtml(existing.id)}" title="Gerar resumo curto">✦ Resumo</button>
+                 <button type="button" class="btn btn-danger-ghost btn-sm" data-action="delete-note" data-id="${escapeHtml(existing.id)}">Excluir</button>`
+              : ''
+          }
+          <button type="button" class="btn btn-primary btn-sm" data-action="save-note-editor">Salvar</button>
+        </div>
+      </div>
+
+      <input
+        type="text"
+        id="note-editor-title"
+        class="editor-title-input"
+        value="${escapeHtml(title)}"
+        placeholder="Título da anotação..."
+        autocomplete="off"
+      />
+
+      ${
+        existing?.aiFootnote
+          ? `<div class="block-footnote" style="padding:0 16px 8px">✦ ${escapeHtml(existing.aiFootnote)}</div>`
+          : ''
+      }
+
+      ${
+        noteEditorMode === 'write'
+          ? `<div class="editor-toolbar" role="toolbar" aria-label="Formatação de texto">
+               <button type="button" class="toolbar-btn" data-md-fmt="h2" title="Título">H2</button>
+               <button type="button" class="toolbar-btn" data-md-fmt="bold" title="Negrito"><strong>B</strong></button>
+               <button type="button" class="toolbar-btn" data-md-fmt="italic" title="Itálico"><em>I</em></button>
+               <button type="button" class="toolbar-btn" data-md-fmt="list" title="Lista">• Lista</button>
+               <button type="button" class="toolbar-btn" data-md-fmt="check" title="Checklist">☑ Check</button>
+               <button type="button" class="toolbar-btn" data-md-fmt="quote" title="Citação">❝ Citação</button>
+               <button type="button" class="toolbar-btn" data-md-fmt="code" title="Código">&lt;/&gt;</button>
+               <button type="button" class="toolbar-btn" data-md-fmt="hr" title="Separador">—</button>
+             </div>
+             <textarea
+               id="note-editor-content"
+               class="editor-textarea"
+               placeholder="Escreva livremente... Use os botões acima ou Markdown (# Título, **negrito**, - [ ] checklist)."
+             >${escapeHtml(content)}</textarea>`
+          : `<div id="note-editor-preview" class="editor-preview">
+               ${content.trim() ? renderSimpleMarkdown(content) : '<p class="muted">Nada escrito ainda.</p>'}
+             </div>`
+      }
+
+      <div class="editor-footer">
+        <span id="note-editor-counts">${words} palavra(s) · ${chars} caracteres</span>
+        <span id="note-editor-status">${existing ? 'Salvo na nuvem' : 'Nova nota (clique em Salvar ou comece a escrever)'}</span>
+      </div>
+    </div>
   `;
 }
 
@@ -2068,6 +2161,18 @@ export function setActiveSocialDetail(detail) {
 
 export function setGroupRankRange(range) {
   groupRankRange = range === '7d' ? '7d' : 'today';
+}
+
+export function setActiveNoteEditorId(id) {
+  activeNoteEditorId = id || null;
+}
+
+export function getActiveNoteEditorId() {
+  return activeNoteEditorId;
+}
+
+export function setNoteEditorMode(mode) {
+  noteEditorMode = mode === 'preview' ? 'preview' : 'write';
 }
 
 export function setInlineEditBlockId(id) {

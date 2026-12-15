@@ -186,3 +186,97 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+/**
+ * Safe, lightweight Markdown-to-HTML renderer for Notes preview.
+ * Escapes all HTML first to prevent XSS.
+ */
+export function renderSimpleMarkdown(rawText) {
+  const lines = String(rawText ?? '').split(/\r?\n/);
+  const out = [];
+  let inList = false;
+
+  const formatInline = (line) =>
+    escapeHtml(line)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+  const closeList = () => {
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+  };
+
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      closeList();
+      out.push('<div class="md-spacer"></div>');
+      return;
+    }
+
+    if (/^---+$/.test(trimmed)) {
+      closeList();
+      out.push('<hr class="md-hr" />');
+      return;
+    }
+
+    const h3 = trimmed.match(/^###\s+(.+)/);
+    if (h3) {
+      closeList();
+      out.push(`<h4>${formatInline(h3[1])}</h4>`);
+      return;
+    }
+    const h2 = trimmed.match(/^##\s+(.+)/);
+    if (h2) {
+      closeList();
+      out.push(`<h3>${formatInline(h2[1])}</h3>`);
+      return;
+    }
+    const h1 = trimmed.match(/^#\s+(.+)/);
+    if (h1) {
+      closeList();
+      out.push(`<h2>${formatInline(h1[1])}</h2>`);
+      return;
+    }
+
+    const quote = trimmed.match(/^>\s+(.+)/);
+    if (quote) {
+      closeList();
+      out.push(`<blockquote class="md-quote">${formatInline(quote[1])}</blockquote>`);
+      return;
+    }
+
+    const check = trimmed.match(/^[-*]\s+\[( |x|X)\]\s+(.+)/);
+    if (check) {
+      if (!inList) {
+        out.push('<ul class="md-list md-checklist">');
+        inList = true;
+      }
+      const checked = check[1].toLowerCase() === 'x';
+      out.push(
+        `<li class="md-check-item ${checked ? 'done' : ''}"><label><input type="checkbox" data-md-check-line="${idx}" ${checked ? 'checked' : ''} /> <span>${formatInline(check[2])}</span></label></li>`
+      );
+      return;
+    }
+
+    const bullet = trimmed.match(/^[-*]\s+(.+)/);
+    if (bullet) {
+      if (!inList) {
+        out.push('<ul class="md-list">');
+        inList = true;
+      }
+      out.push(`<li>${formatInline(bullet[1])}</li>`);
+      return;
+    }
+
+    closeList();
+    out.push(`<p>${formatInline(line)}</p>`);
+  });
+
+  closeList();
+  return out.join('');
+}
