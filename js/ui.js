@@ -43,7 +43,8 @@ import {
   openGroupModal,
   openGroupTaskModal,
   openGroupGoalModal,
-  openShareTemplateModal
+  openShareTemplateModal,
+  openCategoryModal
 } from './forms.js';
 
 export {
@@ -59,7 +60,8 @@ export {
   openGroupModal,
   openGroupTaskModal,
   openGroupGoalModal,
-  openShareTemplateModal
+  openShareTemplateModal,
+  openCategoryModal
 };
 
 let currentView = 'today';
@@ -277,7 +279,7 @@ function getBlockLoggedSecondsToday(state, blockId) {
 }
 
 function renderCategoryPill(categoryId) {
-  const cat = getCategoryMeta(categoryId);
+  const cat = getCategoryMeta(categoryId, store.getExtraCategories());
   return `<span class="cat-pill" style="color:${cat.color};background:${cat.bg}">${escapeHtml(cat.label)}</span>`;
 }
 
@@ -288,9 +290,12 @@ function renderStatusBadge(status) {
 }
 
 function categoryOptions(selected) {
-  return CATEGORIES.map(
-    (c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
-  ).join('');
+  const all = [...CATEGORIES, ...(store.getExtraCategories ? store.getExtraCategories() : [])];
+  return all
+    .map(
+      (c) => `<option value="${escapeHtml(c.id)}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
+    )
+    .join('');
 }
 
 /* 1. TODAY VIEW (Minimalist Execution) */
@@ -307,7 +312,7 @@ function renderTodayView(state) {
 
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
-  const score = calculateDailyScore(blocks, state.timeLogs, state.selectedDate);
+  const score = calculateDailyScore(blocks, state.timeLogs, state.selectedDate, store.getExtraCategories());
 
   const activeScopeBlocks = blocks.filter((b) => b.status !== 'cancelled');
   const doneCount = activeScopeBlocks.filter((b) => b.status === 'done').length;
@@ -380,7 +385,7 @@ function renderTodayView(state) {
                const blockScore = score.detailsByBlockId[b.id] || { points: 0, adherence: 'none', label: '' };
                const linkedGoal = b.goalId ? state.goals.find((g) => g.id === b.goalId) : null;
                const linkedWorkout = b.workoutId ? state.workouts.find((w) => w.id === b.workoutId) : null;
-               const catMeta = getCategoryMeta(b.category);
+               const catMeta = getCategoryMeta(b.category, store.getExtraCategories());
 
                const cardStateClass = isActive
                  ? 'is-active'
@@ -529,9 +534,9 @@ function renderTodayView(state) {
                             </div>
                             <div class="chip-row">
                               <span class="muted" style="font-size:0.74rem">Categoria:</span>
-                              ${CATEGORIES.map(
+                              ${[...CATEGORIES, ...store.getExtraCategories()].map(
                                 (c) =>
-                                  `<button class="quick-chip ${c.id === b.category ? 'active' : ''}" data-action="quick-cat" data-id="${escapeHtml(b.id)}" data-cat="${c.id}">${escapeHtml(c.label)}</button>`
+                                  `<button class="quick-chip ${c.id === b.category ? 'active' : ''}" data-action="quick-cat" data-id="${escapeHtml(b.id)}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
                               ).join('')}
                             </div>
 
@@ -1056,7 +1061,7 @@ function renderInsightsTool(state) {
           <h3 class="card-title" style="margin:0">Distribuição por categoria</h3>
           <strong>${formatDurationCompact(totalSecs)}</strong>
         </div>
-        ${renderCategoryDonut(byCat, { size: 138, stroke: 17 })}
+        ${renderCategoryDonut(byCat, { size: 138, stroke: 17 }, store.getExtraCategories())}
       </div>
     </div>
 
@@ -1074,7 +1079,8 @@ function renderSocialTool(state) {
   const myScore = calculateDailyScore(
     state.selectedDate === todayKey ? state.dayBlocks : [],
     state.timeLogs,
-    todayKey
+    todayKey,
+    store.getExtraCategories()
   );
   const myStreak = calculateStreak(state.timeLogs, todayKey);
   const myPoints = myProfile?.todayDate === todayKey ? myProfile.todayPoints ?? myScore.totalPoints : myScore.totalPoints;
@@ -1198,7 +1204,7 @@ function renderSocialTool(state) {
         <div>
           <h3 class="card-title" style="margin-bottom:4px">Seu Código de Amigo & Pontuação</h3>
           <p class="muted" style="font-size:0.8rem;margin:0">
-            Pontos = tempo real (≥5m, teto ${DAILY_POINTS_CAP}/dia) + 30% bônus dentro da margem.
+            Trabalho/Estudos/Projetos 1.25x · Saúde/Afazeres 1.0x · Pessoal/Outros 0.5x · Lazer e cat. pessoais 0x · +30% no prazo (teto ${DAILY_POINTS_CAP}/dia).
           </p>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -1605,6 +1611,33 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
       }
     </div>
 
+    <div class="card" style="margin-bottom:14px">
+      <div class="stat-row" style="margin-bottom:10px">
+        <h3 class="card-title" style="margin:0">Categorias do Grupo</h3>
+        <button class="btn btn-ghost btn-sm" data-action="open-add-group-cat" data-id="${escapeHtml(group.id)}">+ Nova categoria</button>
+      </div>
+      ${
+        (state.groupCategoriesMap?.[group.id] || []).length === 0
+          ? `<p class="muted" style="font-size:0.82rem;margin:0">Nenhuma categoria exclusiva deste grupo ainda. Categorias do grupo contam pontos para todos os membros.</p>`
+          : `<div class="chip-row" style="margin-top:0">
+               ${(state.groupCategoriesMap?.[group.id] || [])
+                 .map(
+                   (gc) => `
+                     <span class="cat-pill" style="color:${gc.color};background:${gc.bg};gap:6px">
+                       ${escapeHtml(gc.label)} (${gc.weight}x)
+                       ${
+                         gc.createdBy === myUid
+                           ? `<button class="link-btn" data-action="delete-group-cat" data-group-id="${escapeHtml(group.id)}" data-cat-id="${escapeHtml(gc.id)}" style="text-decoration:none">✕</button>`
+                           : ''
+                       }
+                     </span>
+                   `
+                 )
+                 .join('')}
+             </div>`
+      }
+    </div>
+
     <div class="card">
       <h3 class="card-title">Membros & Atividades</h3>
       ${members
@@ -1903,6 +1936,29 @@ export function openSettingsModal(user, onSignOut) {
         <button type="submit" class="btn btn-primary btn-sm">Salvar config de IA</button>
       </form>
 
+      <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:12px">
+        <div class="stat-row" style="margin-bottom:8px">
+          <label style="font-size:0.8rem;font-weight:500;color:var(--text-muted);margin:0">Categorias Personalizadas (0x pts no ranking)</label>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-open-custom-cat">+ Categoria</button>
+        </div>
+        ${
+          (store.state.customCategories || []).length === 0
+            ? `<p class="muted" style="font-size:0.78rem;margin:0">Nenhuma categoria pessoal criada.</p>`
+            : `<div class="chip-row" style="margin-top:0">
+                 ${(store.state.customCategories || [])
+                   .map(
+                     (c) => `
+                       <span class="cat-pill" style="color:${c.color};background:${c.bg};gap:6px">
+                         ${escapeHtml(c.label)}
+                         <button type="button" class="link-btn" data-delete-custom-cat="${escapeHtml(c.id)}" style="text-decoration:none">✕</button>
+                       </span>
+                     `
+                   )
+                   .join('')}
+               </div>`
+        }
+      </div>
+
       <div style="border-top:1px solid var(--border);padding-top:12px">
         <label style="display:block;font-size:0.8rem;font-weight:500;color:var(--text-muted);margin-bottom:8px">Backup de Dados (JSON)</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1955,6 +2011,18 @@ export function openSettingsModal(user, onSignOut) {
     setGeminiApiKey(fd.get('geminiKey'));
     setGeminiModel(fd.get('geminiModel'));
     showToast('Configurações de IA salvas localmente!');
+  });
+
+  document.getElementById('btn-open-custom-cat')?.addEventListener('click', () => {
+    openCategoryModal();
+  });
+
+  document.querySelectorAll('[data-delete-custom-cat]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await store.deleteCustomCategory(btn.dataset.deleteCustomCat);
+      showToast('Categoria removida.');
+      openSettingsModal(user, onSignOut);
+    });
   });
 
   document.getElementById('btn-export-backup')?.addEventListener('click', () => {

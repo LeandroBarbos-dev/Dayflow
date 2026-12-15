@@ -30,6 +30,7 @@ import {
   openGroupTaskModal,
   openGroupGoalModal,
   openShareTemplateModal,
+  openCategoryModal,
   openAIModal,
   openSettingsModal,
   closeModal,
@@ -437,6 +438,11 @@ function bindGlobalEvents() {
     } else if (action === 'delete-group-template') {
       await store.deleteGroupTemplate(target.dataset.groupId, target.dataset.tplId);
       showToast('Modelo removido da biblioteca do grupo.');
+    } else if (action === 'open-add-group-cat') {
+      openCategoryModal({ groupId: id });
+    } else if (action === 'delete-group-cat') {
+      await store.deleteGroupCategory(target.dataset.groupId, target.dataset.catId);
+      showToast('Categoria do grupo removida.');
     } else if (action === 'toggle-group-task') {
       await store.toggleGroupTaskDone(target.dataset.groupId, target.dataset.taskId);
     } else if (action === 'delete-group-task') {
@@ -643,7 +649,8 @@ function bindGlobalEvents() {
         'form-create-group',
         'form-group-task',
         'form-group-goal',
-        'form-share-template'
+        'form-share-template',
+        'form-create-category'
       ].includes(form.id)
     ) {
       return;
@@ -877,6 +884,23 @@ function bindGlobalEvents() {
         if (shared) showToast(`"${shared.name}" compartilhado com o grupo!`);
       } catch (err) {
         showToast(err?.message || 'Erro ao compartilhar.', { isError: true });
+      }
+    } else if (form.id === 'form-create-category') {
+      const groupId = form.dataset.groupId;
+      const label = String(fd.get('label') || '');
+      const colorIdx = Number(fd.get('colorIdx') || 0);
+      try {
+        if (groupId) {
+          const weight = Number(fd.get('weight') || 1.0);
+          await store.saveGroupCategory(groupId, { label, weight, colorIdx });
+          showToast('Categoria criada no grupo!');
+        } else {
+          await store.saveCustomCategory({ label, colorIdx });
+          showToast('Categoria pessoal criada!');
+        }
+        closeModal();
+      } catch (err) {
+        showToast(err?.message || 'Erro ao criar categoria.', { isError: true });
       }
     }
   });

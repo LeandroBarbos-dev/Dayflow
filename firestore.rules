@@ -59,6 +59,11 @@ service cloud.firestore {
       match /templates/{tplId} {
         allow read, write: if isSignedIn();
       }
+
+      // Categorias compartilhadas criadas dentro do grupo (contam pontos no ranking)
+      match /categories/{catId} {
+        allow read, write: if isSignedIn();
+      }
     }
 
     // Índice de códigos de convite de grupos

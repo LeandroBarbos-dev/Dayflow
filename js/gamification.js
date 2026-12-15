@@ -1,4 +1,4 @@
-import { shiftDateKey, getLocalDateKey } from './utils.js';
+import { shiftDateKey, getLocalDateKey, getCategoryMeta } from './utils.js';
 
 export const DAILY_POINTS_CAP = 150;
 export const MAX_BLOCK_SECONDS_FOR_POINTS = 180 * 60; // 3h cap per block
@@ -18,9 +18,10 @@ function getMinutesOfDay(timestampMs) {
 }
 
 /**
- * Evaluates adherence (on_time vs late) and calculates anti-cheat points for a single block.
+ * Evaluates adherence (on_time vs late) and calculates anti-cheat points for a single block,
+ * weighted by category (1.25x focus, 1.0x obligations/group, 0.5x light, 0x leisure/personal custom).
  */
-export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = []) {
+export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = [], extraCategories = []) {
   const secs = Math.max(0, Math.floor(loggedSeconds || 0));
   const isDone = block.status === 'done';
 
@@ -29,10 +30,23 @@ export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = []) {
     return { points: 0, adherence: 'none', label: '' };
   }
 
+  const catMeta = getCategoryMeta(block.category, extraCategories);
+  const weight = Number(catMeta?.weight ?? 1);
+
+  // Leisure (lazer) and personal custom categories (weight = 0) never earn ranking points
+  if (weight <= 0) {
+    return {
+      points: 0,
+      adherence: 'no_points',
+      label: catMeta?.id === 'lazer' ? 'Lazer (sem pts)' : 'Cat. pessoal (sem pts)'
+    };
+  }
+
   // Case 1: Real time logged >= 5 minutes
   if (secs >= MIN_BLOCK_SECONDS_FOR_TIME_POINTS) {
     const cappedSecs = Math.min(secs, MAX_BLOCK_SECONDS_FOR_POINTS);
-    const basePoints = Math.floor(cappedSecs / 300); // 1 pt per 5 min real
+    const rawBase = Math.floor(cappedSecs / 300) * weight;
+    const basePoints = Math.max(1, Math.round(rawBase));
 
     if (!isDone) {
       return { points: basePoints, adherence: 'in_progress', label: 'Tempo parcial' };
@@ -69,7 +83,7 @@ export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = []) {
 
     if (withinMargin) {
       const bonusPoints = Math.round(basePoints * 1.3);
-      return { points: bonusPoints, adherence: 'on_time', label: 'No prazo (+30%)' };
+      return { points: bonusPoints, adherence: 'on_time', label: `No prazo (+30%)` };
     }
 
     return { points: basePoints, adherence: 'late', label: 'Fora da margem' };
@@ -77,7 +91,8 @@ export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = []) {
 
   // Case 2: Completed with 1-tap check only (no >= 5m real time)
   if (isDone) {
-    return { points: CHECK_ONLY_POINTS, adherence: 'check_only', label: 'Check rápido' };
+    const checkPts = Math.max(1, Math.round(CHECK_ONLY_POINTS * weight));
+    return { points: checkPts, adherence: 'check_only', label: 'Check rápido' };
   }
 
   return { points: 0, adherence: 'none', label: '' };
@@ -86,7 +101,12 @@ export function calculateBlockPoints(block, loggedSeconds = 0, blockLogs = []) {
 /**
  * Calculates daily score with anti-cheat daily cap and check-only spam limit.
  */
-export function calculateDailyScore(dayBlocks = [], timeLogs = [], dateKey = getLocalDateKey()) {
+export function calculateDailyScore(
+  dayBlocks = [],
+  timeLogs = [],
+  dateKey = getLocalDateKey(),
+  extraCategories = []
+) {
   const dayLogs = timeLogs.filter((l) => l.date === dateKey);
   const detailsByBlockId = {};
 
@@ -105,7 +125,7 @@ export function calculateDailyScore(dayBlocks = [], timeLogs = [], dateKey = get
     if (b.status === 'done') completedCount += 1;
     const bLogs = dayLogs.filter((l) => l.blockId === b.id);
     const bSecs = bLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
-    const res = calculateBlockPoints(b, bSecs, bLogs);
+    const res = calculateBlockPoints(b, bSecs, bLogs, extraCategories);
 
     if (res.adherence === 'check_only') {
       checkOnlyCount += 1;
@@ -122,12 +142,15 @@ export function calculateDailyScore(dayBlocks = [], timeLogs = [], dateKey = get
     detailsByBlockId[b.id] = res;
   }
 
-  // Also include unlinked manual timeLogs on that day (1 pt per 5m, capped per log)
+  // Also include unlinked manual timeLogs on that day (weighted by category)
   const unlinkedLogs = dayLogs.filter((l) => !l.blockId);
   for (const l of unlinkedLogs) {
+    const catMeta = getCategoryMeta(l.category, extraCategories);
+    const weight = Number(catMeta?.weight ?? 1);
+    if (weight <= 0) continue;
     const secs = Math.min(Number(l.durationSeconds) || 0, MAX_BLOCK_SECONDS_FOR_POINTS);
     if (secs >= MIN_BLOCK_SECONDS_FOR_TIME_POINTS) {
-      rawPoints += Math.floor(secs / 300);
+      rawPoints += Math.max(1, Math.round(Math.floor(secs / 300) * weight));
     }
   }
 

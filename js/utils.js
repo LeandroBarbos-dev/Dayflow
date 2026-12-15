@@ -1,28 +1,48 @@
 export const CATEGORIES = [
-  { id: 'trabalho', label: 'Trabalho', color: '#3b82f6', bg: '#eff6ff' },
-  { id: 'estudos', label: 'Estudos', color: '#8b5cf6', bg: '#f5f3ff' },
-  { id: 'projetos', label: 'Projetos', color: '#6366f1', bg: '#eef2ff' },
-  { id: 'saude', label: 'Saúde', color: '#10b981', bg: '#ecfdf5' },
-  { id: 'pessoal', label: 'Pessoal', color: '#f59e0b', bg: '#fffbeb' },
-  { id: 'lazer', label: 'Lazer', color: '#ec4899', bg: '#fdf2f8' },
-  { id: 'outros', label: 'Outros', color: '#64748b', bg: '#f8fafc' }
+  { id: 'trabalho', label: 'Trabalho', color: '#3b82f6', bg: '#eff6ff', weight: 1.25 },
+  { id: 'estudos', label: 'Estudos', color: '#8b5cf6', bg: '#f5f3ff', weight: 1.25 },
+  { id: 'projetos', label: 'Projetos', color: '#6366f1', bg: '#eef2ff', weight: 1.25 },
+  { id: 'saude', label: 'Saúde', color: '#10b981', bg: '#ecfdf5', weight: 1.0 },
+  { id: 'afazeres', label: 'Afazeres', color: '#0ea5e9', bg: '#f0f9ff', weight: 1.0 },
+  { id: 'pessoal', label: 'Pessoal', color: '#f59e0b', bg: '#fffbeb', weight: 0.5 },
+  { id: 'outros', label: 'Outros', color: '#64748b', bg: '#f8fafc', weight: 0.5 },
+  { id: 'lazer', label: 'Lazer', color: '#ec4899', bg: '#fdf2f8', weight: 0 }
+];
+
+export const CATEGORY_COLOR_PALETTE = [
+  { color: '#6366f1', bg: '#eef2ff' },
+  { color: '#3b82f6', bg: '#eff6ff' },
+  { color: '#10b981', bg: '#ecfdf5' },
+  { color: '#0ea5e9', bg: '#f0f9ff' },
+  { color: '#f59e0b', bg: '#fffbeb' },
+  { color: '#ec4899', bg: '#fdf2f8' },
+  { color: '#8b5cf6', bg: '#f5f3ff' },
+  { color: '#14b8a6', bg: '#f0fdfa' }
 ];
 
 const LEGACY_CATEGORY_MAP = {
   treino: 'saude',
   ingles: 'estudos',
-  casa: 'pessoal'
+  casa: 'afazeres'
 };
 
-export function normalizeCategoryId(categoryId) {
+export function normalizeCategoryId(categoryId, extraCategories = []) {
   const key = String(categoryId || 'outros').toLowerCase().trim();
   const mapped = LEGACY_CATEGORY_MAP[key] || key;
-  return CATEGORIES.some((c) => c.id === mapped) ? mapped : 'outros';
+  if (CATEGORIES.some((c) => c.id === mapped)) return mapped;
+  if (extraCategories.some((c) => c.id === mapped || c.id === categoryId)) {
+    return extraCategories.find((c) => c.id === mapped || c.id === categoryId).id;
+  }
+  return 'outros';
 }
 
-export function getCategoryMeta(categoryId) {
-  const id = normalizeCategoryId(categoryId);
-  return CATEGORIES.find((c) => c.id === id) || CATEGORIES[CATEGORIES.length - 1];
+export function getCategoryMeta(categoryId, extraCategories = []) {
+  const id = normalizeCategoryId(categoryId, extraCategories);
+  return (
+    CATEGORIES.find((c) => c.id === id) ||
+    extraCategories.find((c) => c.id === id) ||
+    CATEGORIES.find((c) => c.id === 'outros')
+  );
 }
 
 export function getLocalDateKey(date = new Date()) {

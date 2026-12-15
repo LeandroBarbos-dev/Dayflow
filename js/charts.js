@@ -35,7 +35,11 @@ export function renderProgressRing(percent, size = 54, stroke = 5) {
 /**
  * Minimalist SVG Donut Chart for time distribution by category.
  */
-export function renderCategoryDonut(byCategorySeconds, { size = 148, stroke = 18 } = {}) {
+export function renderCategoryDonut(
+  byCategorySeconds,
+  { size = 148, stroke = 18 } = {},
+  extraCategories = []
+) {
   const entries = Object.entries(byCategorySeconds)
     .filter(([, secs]) => secs > 0)
     .sort((a, b) => b[1] - a[1]);
@@ -51,7 +55,7 @@ export function renderCategoryDonut(byCategorySeconds, { size = 148, stroke = 18
 
   const segments = entries
     .map(([catId, secs]) => {
-      const cat = getCategoryMeta(catId);
+      const cat = getCategoryMeta(catId, extraCategories);
       const frac = secs / total;
       const dashLen = Math.max(2, frac * c - (entries.length > 1 ? 2 : 0));
       const dashGap = Math.max(0, c - dashLen);
@@ -75,7 +79,7 @@ export function renderCategoryDonut(byCategorySeconds, { size = 148, stroke = 18
 
   const legend = entries
     .map(([catId, secs]) => {
-      const cat = getCategoryMeta(catId);
+      const cat = getCategoryMeta(catId, extraCategories);
       const pct = Math.round((secs / total) * 100);
       return `
         <div class="donut-legend-row">

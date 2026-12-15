@@ -1,6 +1,7 @@
 import { store } from './store.js';
 import {
   CATEGORIES,
+  CATEGORY_COLOR_PALETTE,
   WEEKDAYS,
   timestampToInputHM,
   getLocalDateKey,
@@ -21,24 +22,32 @@ export function closeModal() {
   document.getElementById('modal-body').innerHTML = '';
 }
 
+function getAllCategoriesForForms() {
+  return [...CATEGORIES, ...(store.getExtraCategories ? store.getExtraCategories() : [])];
+}
+
 function categoryOptions(selected) {
-  return CATEGORIES.map(
-    (c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
-  ).join('');
+  return getAllCategoriesForForms()
+    .map(
+      (c) => `<option value="${escapeHtml(c.id)}" ${c.id === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
+    )
+    .join('');
 }
 
 function renderCategoryChips(selected = 'projetos', fieldName = 'category') {
   return `
     <div class="chip-grid" data-chip-group="${escapeHtml(fieldName)}">
-      ${CATEGORIES.map(
-        (c) => `
-          <label class="choice-chip ${c.id === selected ? 'selected' : ''}" style="--chip-color:${c.color};--chip-bg:${c.bg}">
-            <input type="radio" name="${escapeHtml(fieldName)}" value="${c.id}" ${c.id === selected ? 'checked' : ''} />
-            <span class="choice-dot" style="background:${c.color}"></span>
-            <span>${escapeHtml(c.label)}</span>
-          </label>
-        `
-      ).join('')}
+      ${getAllCategoriesForForms()
+        .map(
+          (c) => `
+            <label class="choice-chip ${c.id === selected ? 'selected' : ''}" style="--chip-color:${c.color};--chip-bg:${c.bg}">
+              <input type="radio" name="${escapeHtml(fieldName)}" value="${escapeHtml(c.id)}" ${c.id === selected ? 'checked' : ''} />
+              <span class="choice-dot" style="background:${c.color}"></span>
+              <span>${escapeHtml(c.label)}${c.scope === 'group' ? ' ★' : ''}</span>
+            </label>
+          `
+        )
+        .join('')}
     </div>
   `;
 }
@@ -635,4 +644,61 @@ export function openShareTemplateModal(groupId) {
        }
      </form>`
   );
+}
+
+export function openCategoryModal({ groupId = '' } = {}) {
+  const isGroup = Boolean(groupId);
+  openModal(
+    isGroup ? 'Nova Categoria do Grupo' : 'Nova Categoria Personalizada',
+    `<form id="form-create-category" class="modern-form" data-group-id="${escapeHtml(groupId)}">
+       <div class="form-section">
+         <div class="form-section-title">Nome & Cor</div>
+         <div class="form-group" style="margin-bottom:10px">
+           <input class="input input-lg" name="label" required placeholder="${isGroup ? 'Ex: Leitura Conjunta, Simulado...' : 'Ex: Música, Finanças, Leitura...'}" />
+         </div>
+         <div class="chip-grid" data-chip-group="colorIdx">
+           ${CATEGORY_COLOR_PALETTE.map(
+             (p, idx) => `
+               <label class="choice-chip ${idx === 0 ? 'selected' : ''}" style="--chip-color:${p.color};--chip-bg:${p.bg}">
+                 <input type="radio" name="colorIdx" value="${idx}" ${idx === 0 ? 'checked' : ''} />
+                 <span class="choice-dot" style="background:${p.color}"></span>
+                 <span>Cor ${idx + 1}</span>
+               </label>
+             `
+           ).join('')}
+         </div>
+       </div>
+
+       ${
+         isGroup
+           ? `<div class="form-section">
+                <div class="form-section-title">Peso na pontuação do grupo</div>
+                <div class="chip-grid" data-chip-group="weight">
+                  <label class="choice-chip">
+                    <input type="radio" name="weight" value="0.5" />
+                    <span>0.5x Leve</span>
+                  </label>
+                  <label class="choice-chip selected">
+                    <input type="radio" name="weight" value="1.0" checked />
+                    <span>1.0x Padrão</span>
+                  </label>
+                  <label class="choice-chip">
+                    <input type="radio" name="weight" value="1.25" />
+                    <span>1.25x Foco</span>
+                  </label>
+                </div>
+                <p class="muted" style="font-size:0.78rem;margin:8px 0 0">
+                  Categorias criadas dentro do grupo contam pontos normalmente para os membros.
+                </p>
+              </div>`
+           : `<div class="alert alert-info" style="margin-bottom:0">
+                Categorias pessoais servem para organizar sua rotina e <strong>não contabilizam pontos</strong> no ranking de amigos ou grupos.
+              </div>`
+       }
+
+       <button class="btn btn-primary btn-lg btn-full" type="submit">Criar categoria</button>
+     </form>`
+  );
+
+  bindInteractiveFormControls();
 }

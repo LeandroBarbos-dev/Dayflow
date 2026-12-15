@@ -21,12 +21,14 @@ import {
   generateId,
   generateShortCode,
   normalizeCategoryId,
-  matchesRecurrence
+  matchesRecurrence,
+  CATEGORY_COLOR_PALETTE
 } from './utils.js';
 import { calculateDailyScore, calculateStreak } from './gamification.js';
 
 function sanitizeCategory(cat) {
-  return normalizeCategoryId(cat);
+  const extra = typeof store !== 'undefined' ? store.getExtraCategories() : [];
+  return normalizeCategoryId(cat, extra);
 }
 
 class DayflowStore {
@@ -42,6 +44,8 @@ class DayflowStore {
       workouts: [],
       notes: [],
       goals: [],
+      customCategories: [],
+      groupCategoriesMap: {},
       profile: null,
       friendProfiles: {},
       groups: [],
@@ -59,6 +63,7 @@ class DayflowStore {
     this.unsubscribes = [];
     this.unsubDay = null;
     this.peerUnsubs = new Map();
+    this.groupCatUnsubs = new Map();
     this.detailUnsubs = [];
     this.syncTimer = null;
     this.userMeta = { displayName: 'Usuário', photoURL: '' };
@@ -209,6 +214,23 @@ class DayflowStore {
       })
     );
 
+    // Custom personal categories (weight: 0)
+    const customCatQuery = query(
+      collection(db, 'users', uid, 'customCategories'),
+      orderBy('label', 'asc')
+    );
+    this.unsubscribes.push(
+      onSnapshot(customCatQuery, (snap) => {
+        this.state.customCategories = snap.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+          weight: 0,
+          scope: 'personal'
+        }));
+        this.emit();
+      })
+    );
+
     // Groups I belong to
     const groupsQuery = query(
       collection(db, 'groups'),
@@ -218,9 +240,109 @@ class DayflowStore {
       onSnapshot(groupsQuery, (snap) => {
         this.state.groups = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         this.refreshPeerListeners();
+        this.refreshGroupCategoryListeners();
         this.emit();
       })
     );
+  }
+
+  getExtraCategories() {
+    const groupCats = Object.values(this.state.groupCategoriesMap || {}).flat();
+    return [...(this.state.customCategories || []), ...groupCats];
+  }
+
+  sanitizeCat(cat) {
+    return normalizeCategoryId(cat, this.getExtraCategories());
+  }
+
+  refreshGroupCategoryListeners() {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const activeIds = new Set(this.state.groups.map((g) => g.id));
+
+    for (const [gid, unsub] of this.groupCatUnsubs.entries()) {
+      if (!activeIds.has(gid)) {
+        unsub();
+        this.groupCatUnsubs.delete(gid);
+        const nextMap = { ...this.state.groupCategoriesMap };
+        delete nextMap[gid];
+        this.state.groupCategoriesMap = nextMap;
+      }
+    }
+
+    for (const g of this.state.groups) {
+      if (this.groupCatUnsubs.has(g.id)) continue;
+      const q = query(collection(db, 'groups', g.id, 'categories'), orderBy('label', 'asc'));
+      const unsub = onSnapshot(q, (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+          groupId: g.id,
+          groupName: g.name,
+          scope: 'group'
+        }));
+        this.state.groupCategoriesMap = {
+          ...this.state.groupCategoriesMap,
+          [g.id]: list
+        };
+        this.emit();
+      });
+      this.groupCatUnsubs.set(g.id, unsub);
+    }
+  }
+
+  async saveCustomCategory({ label, colorIdx = 0 }) {
+    const db = getDb();
+    if (!db || !this.uid) return null;
+    const cleanLabel = String(label || '').trim();
+    if (!cleanLabel) throw new Error('Informe o nome da categoria.');
+    const palette = CATEGORY_COLOR_PALETTE[colorIdx % CATEGORY_COLOR_PALETTE.length] || CATEGORY_COLOR_PALETTE[0];
+    const id = generateId('cat');
+    const payload = {
+      id,
+      label: cleanLabel,
+      color: palette.color,
+      bg: palette.bg,
+      weight: 0,
+      scope: 'personal',
+      createdAt: Date.now()
+    };
+    await setDoc(doc(db, 'users', this.uid, 'customCategories', id), payload);
+    return payload;
+  }
+
+  async deleteCustomCategory(catId) {
+    const db = getDb();
+    if (!db || !this.uid || !catId) return;
+    await deleteDoc(doc(db, 'users', this.uid, 'customCategories', catId));
+  }
+
+  async saveGroupCategory(groupId, { label, weight = 1.0, colorIdx = 0 }) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return null;
+    const cleanLabel = String(label || '').trim();
+    if (!cleanLabel) throw new Error('Informe o nome da categoria.');
+    const palette = CATEGORY_COLOR_PALETTE[colorIdx % CATEGORY_COLOR_PALETTE.length] || CATEGORY_COLOR_PALETTE[0];
+    const id = generateId('gcat');
+    const payload = {
+      id,
+      label: cleanLabel,
+      color: palette.color,
+      bg: palette.bg,
+      weight: Number(weight) || 1.0,
+      scope: 'group',
+      groupId,
+      createdBy: this.uid,
+      createdAt: Date.now()
+    };
+    await setDoc(doc(db, 'groups', groupId, 'categories', id), payload);
+    return payload;
+  }
+
+  async deleteGroupCategory(groupId, catId) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId || !catId) return;
+    await deleteDoc(doc(db, 'groups', groupId, 'categories', catId));
   }
 
   subscribeDay(dateKey) {
@@ -264,6 +386,10 @@ class DayflowStore {
       unsub();
     }
     this.peerUnsubs.clear();
+    for (const unsub of this.groupCatUnsubs.values()) {
+      unsub();
+    }
+    this.groupCatUnsubs.clear();
     this.clearDetailSubscriptions();
     this.uid = null;
     this.state.dayBlocks = [];
@@ -274,6 +400,8 @@ class DayflowStore {
     this.state.workouts = [];
     this.state.notes = [];
     this.state.goals = [];
+    this.state.customCategories = [];
+    this.state.groupCategoriesMap = {};
     this.state.profile = null;
     this.state.friendProfiles = {};
     this.state.groups = [];
@@ -1003,7 +1131,8 @@ class DayflowStore {
 
     const todayKey = getLocalDateKey();
     const todayBlocks = await this.getDayBlocks(todayKey);
-    const score = calculateDailyScore(todayBlocks, this.state.timeLogs, todayKey);
+    const extraCats = this.getExtraCategories();
+    const score = calculateDailyScore(todayBlocks, this.state.timeLogs, todayKey, extraCats);
     const streak = calculateStreak(this.state.timeLogs, todayKey);
     const shareTitles = this.state.profile?.shareTitles !== false;
 
@@ -1015,7 +1144,7 @@ class DayflowStore {
       const dayScore =
         dk === todayKey
           ? score
-          : calculateDailyScore([], this.state.timeLogs, dk);
+          : calculateDailyScore([], this.state.timeLogs, dk, extraCats);
       weeklyMinutes += dayScore.totalMinutes;
       weeklyPoints += dayScore.totalPoints;
     }
