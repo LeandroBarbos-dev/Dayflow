@@ -69,6 +69,11 @@ html, body {
   background: var(--bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.btn, .icon-btn, .check-circle, .nav-item, .tools-tab, .quick-chip, .choice-chip, .cheer-btn {
+  touch-action: manipulation;
 }
 
 .hidden {
@@ -277,7 +282,7 @@ html, body {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding-bottom: calc(var(--nav-height) + 16px);
+  padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 18px);
 }
 
 .topbar {
@@ -433,9 +438,17 @@ html, body {
   gap: 12px;
 }
 
+.grid-today > *,
+.grid-cards > *,
+.card,
+.block-card {
+  min-width: 0;
+}
+
 /* Inline Quick Add */
 .quick-add-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
   background: var(--surface);
@@ -450,6 +463,8 @@ html, body {
   background: transparent;
   padding: 6px 8px;
   font-size: 0.9rem;
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .quick-add-form .input:focus {
@@ -458,7 +473,7 @@ html, body {
 
 .quick-add-form .select {
   width: auto;
-  max-width: 112px;
+  max-width: 120px;
   padding: 5px 8px;
   font-size: 0.8rem;
   border-color: var(--border);
@@ -645,11 +660,14 @@ html, body {
 /* Inline Notes inside Block */
 .inline-note-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
 }
 
 .inline-note-form .input {
+  flex: 1 1 180px;
+  min-width: 0;
   padding: 6px 9px;
   font-size: 0.82rem;
 }
@@ -783,6 +801,13 @@ html, body {
   background: var(--surface);
 }
 
+.routine-block-row {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 68px 32px;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
 .workout-ex-row {
   display: grid;
   grid-template-columns: 1.4fr 0.9fr 0.9fr 32px;
@@ -791,6 +816,7 @@ html, body {
 }
 
 @media (max-width: 560px) {
+  .routine-block-row,
   .workout-ex-row {
     grid-template-columns: 1fr 1fr;
   }
@@ -799,17 +825,24 @@ html, body {
 /* Ferramentas Hub */
 .tools-subnav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 4px;
   margin-bottom: 16px;
   padding: 4px;
   background: var(--surface-subtle);
   border-radius: var(--radius-md);
 }
 
+.tools-subnav::-webkit-scrollbar {
+  display: none;
+}
+
 .tools-tab {
-  flex: 1;
-  min-width: 96px;
+  flex: 1 0 auto;
+  white-space: nowrap;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -1148,6 +1181,86 @@ html, body {
   background: var(--bg);
   border-radius: var(--radius-sm);
   font-size: 0.82rem;
+}
+
+/* Mobile-specific refinements */
+@media (max-width: 767px) {
+  .input, .select, .textarea, .search-input {
+    font-size: 16px; /* Prevents iOS Safari auto-zoom on focus */
+  }
+
+  .topbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .topbar-left, .topbar-right {
+    gap: 6px;
+  }
+
+  .date-label {
+    padding: 5px 8px;
+    font-size: 0.8rem;
+  }
+
+  .topbar .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .topbar .btn-sm {
+    padding: 6px 9px;
+    font-size: 0.78rem;
+  }
+
+  .view-container {
+    padding: 12px;
+  }
+
+  .bottom-nav {
+    height: calc(var(--nav-height) + env(safe-area-inset-bottom));
+  }
+
+  .modal-card {
+    padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 460px) {
+  .mobile-brand {
+    display: none;
+  }
+
+  .quick-add-form .select {
+    flex: 1;
+    max-width: none;
+  }
+
+  .leaderboard-main {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .leaderboard-left {
+    flex: 1 1 100%;
+  }
+
+  .h2h-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .group-chart-name {
+    width: 78px;
+  }
+
+  .block-actions {
+    gap: 4px;
+  }
+
+  .input-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .live-members-row {

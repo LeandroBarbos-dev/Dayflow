@@ -242,7 +242,7 @@ export function openRoutineModal(existing = null) {
     : [{ title: '', category: 'projetos', plannedMinutes: 30 }];
 
   const renderRow = (b) => `
-    <div class="routine-block-row" style="display:grid;grid-template-columns:1.5fr 1fr 68px 32px;gap:6px;margin-bottom:6px">
+    <div class="routine-block-row">
       <input class="input" name="rTitle" placeholder="Atividade" value="${escapeHtml(b.title)}" required />
       <select class="select" name="rCat">${categoryOptions(b.category)}</select>
       <input class="input" type="number" name="rMin" min="5" step="5" value="${b.plannedMinutes || 30}" />
