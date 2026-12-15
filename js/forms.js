@@ -185,8 +185,12 @@ export function openBlockModal(existing = null) {
        </div>
 
        <div class="form-section">
-         <div class="form-section-title">Duração prevista</div>
+         <div class="form-section-title">Duração & Horário (opcional)</div>
          ${renderDurationPresets(existing?.plannedMinutes ?? 30, 'plannedMinutes')}
+         <div class="form-group" style="margin:10px 0 0">
+           <label>Horário alvo (opcional — para medir pontualidade e bônus)</label>
+           <input class="input" type="time" name="scheduledTime" value="${escapeHtml(existing?.scheduledTime || '')}" style="max-width:160px" />
+         </div>
        </div>
 
        ${
@@ -514,4 +518,20 @@ export function openCompleteWithTimeModal(block) {
       document.getElementById('time-mode-range')?.classList.toggle('hidden', mode !== 'range');
     });
   });
+}
+
+export function openGroupModal() {
+  openModal(
+    'Criar Grupo',
+    `<form id="form-create-group" class="modern-form">
+       <div class="form-section">
+         <div class="form-section-title">Nome do grupo</div>
+         <input class="input input-lg" name="name" required placeholder="Ex: Foco Férias, Clube da Manhã, Treino..." />
+         <p class="muted" style="font-size:0.78rem;margin:8px 0 0">
+           Um código de convite curto será gerado automaticamente para seus amigos entrarem.
+         </p>
+       </div>
+       <button class="btn btn-primary btn-lg btn-full" type="submit">Criar grupo</button>
+     </form>`
+  );
 }

@@ -100,6 +100,15 @@ export function generateId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+export function generateShortCode(length = 6) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
 export const WEEKDAYS = [
   { id: 0, short: 'Dom', label: 'Domingo' },
   { id: 1, short: 'Seg', label: 'Segunda' },

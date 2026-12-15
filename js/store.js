@@ -3,14 +3,26 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   onSnapshot,
   query,
+  where,
   orderBy,
-  limit
+  limit,
+  arrayUnion,
+  arrayRemove
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { getDb } from './firebase-service.js';
-import { getLocalDateKey, shiftDateKey, generateId, normalizeCategoryId, matchesRecurrence } from './utils.js';
+import {
+  getLocalDateKey,
+  shiftDateKey,
+  generateId,
+  generateShortCode,
+  normalizeCategoryId,
+  matchesRecurrence
+} from './utils.js';
+import { calculateDailyScore, calculateStreak } from './gamification.js';
 
 function sanitizeCategory(cat) {
   return normalizeCategoryId(cat);
@@ -29,6 +41,9 @@ class DayflowStore {
       workouts: [],
       notes: [],
       goals: [],
+      profile: null,
+      friendProfiles: {},
+      groups: [],
       preferences: {
         viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages'
       },
@@ -38,6 +53,9 @@ class DayflowStore {
     this.listeners = new Set();
     this.unsubscribes = [];
     this.unsubDay = null;
+    this.peerUnsubs = new Map();
+    this.syncTimer = null;
+    this.userMeta = { displayName: 'Usuário', photoURL: '' };
   }
 
   subscribe(fn) {
@@ -57,12 +75,17 @@ class DayflowStore {
     this.emit();
   }
 
-  connectUser(uid) {
+  connectUser(uid, userMeta = {}) {
     this.disconnect();
     this.uid = uid;
+    this.userMeta = {
+      displayName: userMeta.displayName || userMeta.email || 'Usuário',
+      photoURL: userMeta.photoURL || ''
+    };
     const db = getDb();
     if (!db || !uid) return;
 
+    this.ensureProfile();
     this.subscribeDay(this.state.selectedDate);
 
     // Active session (real-time across PC & phone)
@@ -72,6 +95,7 @@ class DayflowStore {
         this.state.activeSession = snap.exists() ? snap.data() : null;
         this.state.fromCache = snap.metadata.fromCache;
         this.emit();
+        this.schedulePublicSync();
       })
     );
 
@@ -85,6 +109,7 @@ class DayflowStore {
       onSnapshot(logsQuery, (snap) => {
         this.state.timeLogs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         this.emit();
+        this.schedulePublicSync();
       })
     );
 
@@ -165,6 +190,31 @@ class DayflowStore {
         this.emit();
       })
     );
+
+    // Own public profile
+    const profileRef = doc(db, 'profiles', uid);
+    this.unsubscribes.push(
+      onSnapshot(profileRef, (snap) => {
+        if (snap.exists()) {
+          this.state.profile = snap.data();
+          this.refreshPeerListeners();
+          this.emit();
+        }
+      })
+    );
+
+    // Groups I belong to
+    const groupsQuery = query(
+      collection(db, 'groups'),
+      where('memberUids', 'array-contains', uid)
+    );
+    this.unsubscribes.push(
+      onSnapshot(groupsQuery, (snap) => {
+        this.state.groups = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.refreshPeerListeners();
+        this.emit();
+      })
+    );
   }
 
   subscribeDay(dateKey) {
@@ -187,16 +237,27 @@ class DayflowStore {
       this.state.dayBlocks = blocks;
       this.state.fromCache = snap.metadata.fromCache;
       this.emit();
+      if (dateKey === getLocalDateKey()) {
+        this.schedulePublicSync();
+      }
     });
   }
 
   disconnect() {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     if (this.unsubDay) {
       this.unsubDay();
       this.unsubDay = null;
     }
     this.unsubscribes.forEach((u) => u());
     this.unsubscribes = [];
+    for (const unsub of this.peerUnsubs.values()) {
+      unsub();
+    }
+    this.peerUnsubs.clear();
     this.uid = null;
     this.state.dayBlocks = [];
     this.state.activeSession = null;
@@ -206,6 +267,9 @@ class DayflowStore {
     this.state.workouts = [];
     this.state.notes = [];
     this.state.goals = [];
+    this.state.profile = null;
+    this.state.friendProfiles = {};
+    this.state.groups = [];
     this.emit();
   }
 
@@ -246,6 +310,7 @@ class DayflowStore {
       title,
       category = 'projetos',
       plannedMinutes = 30,
+      scheduledTime = '',
       goalId = '',
       workoutId = '',
       notes = '',
@@ -274,7 +339,9 @@ class DayflowStore {
       title: title.trim(),
       category: sanitizeCategory(category),
       plannedMinutes: Number(plannedMinutes) || 0,
+      scheduledTime: String(scheduledTime || '').trim(),
       status: 'pending',
+      wasPostponed: false,
       order: current.length,
       goalId: goalId || '',
       workoutId: workoutId || '',
@@ -358,6 +425,7 @@ class DayflowStore {
         ...block,
         id: generateId('blk'),
         status: 'pending',
+        wasPostponed: true,
         order: targetBlocks.length
       };
       await this.saveDayBlocks([...targetBlocks, nextCopy], tomorrowKey);
@@ -808,6 +876,233 @@ class DayflowStore {
     const db = getDb();
     if (!db || !this.uid) return;
     await deleteDoc(doc(db, 'users', this.uid, 'notes', noteId));
+  }
+
+  /* =========================================================
+     SOCIAL: Profiles, Friends, Groups & Anti-Cheat Score Sync
+     ========================================================= */
+  async ensureProfile() {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const profileRef = doc(db, 'profiles', this.uid);
+    const snap = await getDoc(profileRef);
+
+    if (!snap.exists()) {
+      const friendCode = generateShortCode(6);
+      const initial = {
+        uid: this.uid,
+        displayName: this.userMeta.displayName,
+        photoURL: this.userMeta.photoURL,
+        friendCode,
+        shareTitles: true,
+        friends: [],
+        todayDate: getLocalDateKey(),
+        todayPoints: 0,
+        todayMinutes: 0,
+        todayDoneCount: 0,
+        todayTotalCount: 0,
+        streak: 0,
+        activeTitle: '',
+        publicBlocks: [],
+        updatedAt: Date.now()
+      };
+      await setDoc(profileRef, initial);
+      await setDoc(doc(db, 'friendCodes', friendCode), {
+        uid: this.uid,
+        displayName: this.userMeta.displayName
+      });
+      this.state.profile = initial;
+    } else {
+      const existing = snap.data();
+      if (!existing.friendCode) {
+        const friendCode = generateShortCode(6);
+        await setDoc(profileRef, { friendCode }, { merge: true });
+        await setDoc(doc(db, 'friendCodes', friendCode), {
+          uid: this.uid,
+          displayName: this.userMeta.displayName
+        });
+      }
+    }
+    this.schedulePublicSync();
+  }
+
+  refreshPeerListeners() {
+    const db = getDb();
+    if (!db || !this.uid) return;
+
+    const neededUids = new Set(this.state.profile?.friends || []);
+    for (const g of this.state.groups) {
+      for (const mUid of g.memberUids || []) {
+        if (mUid !== this.uid) neededUids.add(mUid);
+      }
+    }
+
+    // Remove stale listeners
+    for (const [peerUid, unsub] of this.peerUnsubs.entries()) {
+      if (!neededUids.has(peerUid)) {
+        unsub();
+        this.peerUnsubs.delete(peerUid);
+        delete this.state.friendProfiles[peerUid];
+      }
+    }
+
+    // Add missing listeners
+    for (const peerUid of neededUids) {
+      if (this.peerUnsubs.has(peerUid)) continue;
+      const unsub = onSnapshot(doc(db, 'profiles', peerUid), (snap) => {
+        if (snap.exists()) {
+          this.state.friendProfiles = {
+            ...this.state.friendProfiles,
+            [peerUid]: snap.data()
+          };
+          this.emit();
+        }
+      });
+      this.peerUnsubs.set(peerUid, unsub);
+    }
+  }
+
+  schedulePublicSync() {
+    if (!this.uid) return;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => {
+      this.syncPublicProfile().catch((err) => console.warn('Public sync error:', err));
+    }, 650);
+  }
+
+  async syncPublicProfile() {
+    const db = getDb();
+    if (!db || !this.uid) return;
+
+    const todayKey = getLocalDateKey();
+    const todayBlocks = await this.getDayBlocks(todayKey);
+    const score = calculateDailyScore(todayBlocks, this.state.timeLogs, todayKey);
+    const streak = calculateStreak(this.state.timeLogs, todayKey);
+    const shareTitles = this.state.profile?.shareTitles !== false;
+
+    const activeScope = todayBlocks.filter((b) => b.status !== 'cancelled');
+    const publicBlocks = shareTitles
+      ? activeScope.slice(0, 12).map((b) => ({
+          title: b.title,
+          category: b.category,
+          status: b.status,
+          adherence: score.detailsByBlockId[b.id]?.adherence || 'none'
+        }))
+      : [];
+
+    const activeTitle =
+      shareTitles && this.state.activeSession?.title ? this.state.activeSession.title : '';
+
+    await setDoc(
+      doc(db, 'profiles', this.uid),
+      {
+        uid: this.uid,
+        displayName: this.userMeta.displayName,
+        photoURL: this.userMeta.photoURL,
+        todayDate: todayKey,
+        todayPoints: score.totalPoints,
+        todayMinutes: score.totalMinutes,
+        todayDoneCount: score.completedCount,
+        todayTotalCount: activeScope.length,
+        onTimeCount: score.onTimeCount,
+        streak,
+        activeTitle,
+        publicBlocks,
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+  }
+
+  async setShareTitles(enabled) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await setDoc(
+      doc(db, 'profiles', this.uid),
+      { shareTitles: Boolean(enabled) },
+      { merge: true }
+    );
+    await this.syncPublicProfile();
+  }
+
+  async addFriendByCode(rawCode) {
+    const db = getDb();
+    if (!db || !this.uid) throw new Error('Faça login primeiro.');
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) throw new Error('Digite o código do amigo.');
+
+    const codeSnap = await getDoc(doc(db, 'friendCodes', code));
+    if (!codeSnap.exists()) {
+      throw new Error('Código de amigo não encontrado.');
+    }
+    const targetUid = codeSnap.data().uid;
+    if (!targetUid || targetUid === this.uid) {
+      throw new Error('Você não pode adicionar seu próprio código.');
+    }
+
+    await updateDoc(doc(db, 'profiles', this.uid), {
+      friends: arrayUnion(targetUid)
+    });
+    return codeSnap.data().displayName || 'Amigo';
+  }
+
+  async removeFriend(friendUid) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await updateDoc(doc(db, 'profiles', this.uid), {
+      friends: arrayRemove(friendUid)
+    });
+  }
+
+  async createGroup({ name }) {
+    const db = getDb();
+    if (!db || !this.uid) throw new Error('Faça login primeiro.');
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('Informe um nome para o grupo.');
+
+    const groupId = generateId('grp');
+    const inviteCode = generateShortCode(6);
+    const groupData = {
+      id: groupId,
+      name: cleanName,
+      inviteCode,
+      createdBy: this.uid,
+      memberUids: [this.uid],
+      createdAt: Date.now()
+    };
+
+    await setDoc(doc(db, 'groups', groupId), groupData);
+    await setDoc(doc(db, 'groupInvites', inviteCode), {
+      groupId,
+      name: cleanName,
+      createdBy: this.uid
+    });
+    return groupData;
+  }
+
+  async joinGroupByCode(rawCode) {
+    const db = getDb();
+    if (!db || !this.uid) throw new Error('Faça login primeiro.');
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) throw new Error('Digite o código do grupo.');
+
+    const invSnap = await getDoc(doc(db, 'groupInvites', code));
+    if (!invSnap.exists()) {
+      throw new Error('Código de grupo não encontrado.');
+    }
+    const { groupId, name } = invSnap.data();
+    await updateDoc(doc(db, 'groups', groupId), {
+      memberUids: arrayUnion(this.uid)
+    });
+    return name || 'Grupo';
+  }
+
+  async leaveGroup(groupId) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await updateDoc(doc(db, 'groups', groupId), {
+      memberUids: arrayRemove(this.uid)
+    });
   }
 
   /**

@@ -26,10 +26,12 @@ import {
   openNoteModal,
   openManualLogModal,
   openCompleteWithTimeModal,
+  openGroupModal,
   openAIModal,
   openSettingsModal,
   closeModal,
   setExpandedBlockId,
+  setExpandedPeerUid,
   setInlineEditBlockId,
   setInsightsRange,
   createSubtaskFromInput
@@ -116,10 +118,15 @@ function bindGlobalEvents() {
 
   document.getElementById('btn-logout-desktop')?.addEventListener('click', () => signOutUser());
 
-  // Modal close
+  // Modal close (click + Esc key)
   document.getElementById('modal-close')?.addEventListener('click', closeModal);
   document.getElementById('modal-backdrop')?.addEventListener('click', (e) => {
     if (e.target.id === 'modal-backdrop') closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
+      closeModal();
+    }
   });
 
   // Delegated view clicks
@@ -347,6 +354,29 @@ function bindGlobalEvents() {
     } else if (action === 'set-range') {
       setInsightsRange(target.dataset.range);
       renderCurrentView(store.state);
+    } else if (action === 'copy-friend-code') {
+      const code = store.state.profile?.friendCode;
+      if (code) {
+        await navigator.clipboard.writeText(code).catch(() => {});
+        showToast(`Código ${code} copiado!`);
+      }
+    } else if (action === 'copy-group-code') {
+      const code = target.dataset.code;
+      if (code) {
+        await navigator.clipboard.writeText(code).catch(() => {});
+        showToast(`Convite ${code} copiado!`);
+      }
+    } else if (action === 'open-create-group') {
+      openGroupModal();
+    } else if (action === 'leave-group') {
+      await store.leaveGroup(id);
+      showToast('Você saiu do grupo.');
+    } else if (action === 'remove-friend') {
+      await store.removeFriend(target.dataset.uid);
+      showToast('Amigo removido.');
+    } else if (action === 'toggle-peer-expand') {
+      setExpandedPeerUid(target.dataset.uid);
+      renderCurrentView(store.state);
     }
   });
 
@@ -357,6 +387,9 @@ function bindGlobalEvents() {
       await store.toggleGoalSubtask(target.dataset.goalId, target.dataset.subId);
     } else if (target.dataset.action === 'toggle-block-ex') {
       await store.toggleBlockExercise(target.dataset.blockId, target.dataset.exId);
+    } else if (target.dataset.action === 'toggle-share-titles') {
+      await store.setShareTitles(target.checked);
+      showToast(target.checked ? 'Títulos compartilhados no Social.' : 'Modo privado: apenas números compartilhados.');
     }
   });
 
@@ -405,6 +438,26 @@ function bindGlobalEvents() {
       if (input && input.value.trim()) {
         await store.addGoalSubtask(e.target.dataset.goalId, input.value);
         input.value = '';
+      }
+    } else if (e.target.id === 'form-add-friend') {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const name = await store.addFriendByCode(fd.get('friendCode'));
+        e.target.reset();
+        showToast(`${name} adicionado aos amigos!`);
+      } catch (err) {
+        showToast(err?.message || 'Erro ao adicionar amigo.', { isError: true });
+      }
+    } else if (e.target.id === 'form-join-group') {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const groupName = await store.joinGroupByCode(fd.get('inviteCode'));
+        e.target.reset();
+        showToast(`Você entrou no grupo "${groupName}"!`);
+      } catch (err) {
+        showToast(err?.message || 'Erro ao entrar no grupo.', { isError: true });
       }
     }
   });
@@ -487,7 +540,8 @@ function bindGlobalEvents() {
         'form-workout',
         'form-note',
         'form-manual-log',
-        'form-complete-time'
+        'form-complete-time',
+        'form-create-group'
       ].includes(form.id)
     ) {
       return;
@@ -508,6 +562,7 @@ function bindGlobalEvents() {
         title: String(fd.get('title') || ''),
         category: String(fd.get('category') || 'projetos'),
         plannedMinutes: Number(fd.get('plannedMinutes') || 0),
+        scheduledTime: String(fd.get('scheduledTime') || ''),
         goalId: String(fd.get('goalId') || ''),
         workoutId: String(fd.get('workoutId') || ''),
         notes: String(fd.get('notes') || ''),
@@ -519,6 +574,7 @@ function bindGlobalEvents() {
           title: payload.title,
           category: payload.category,
           plannedMinutes: payload.plannedMinutes,
+          scheduledTime: payload.scheduledTime,
           goalId: payload.goalId,
           workoutId: payload.workoutId,
           notes: payload.notes
@@ -671,6 +727,14 @@ function bindGlobalEvents() {
       await store.logBlockTime(blockId, { startTime, endTime, markDone });
       closeModal();
       showToast(markDone ? 'Bloco concluído com tempo registrado!' : 'Tempo registrado no bloco!');
+    } else if (form.id === 'form-create-group') {
+      try {
+        const grp = await store.createGroup({ name: String(fd.get('name') || '') });
+        closeModal();
+        showToast(`Grupo "${grp.name}" criado! Convite: ${grp.inviteCode}`);
+      } catch (err) {
+        showToast(err?.message || 'Erro ao criar grupo.', { isError: true });
+      }
     }
   });
 
@@ -739,7 +803,11 @@ function startApp() {
         }
       }
 
-      store.connectUser(user.uid);
+      store.connectUser(user.uid, {
+        displayName: user.displayName,
+        email: user.email,
+        photoURL: user.photoURL
+      });
       updateTopbarAndBanner(store.state);
     } else {
       store.disconnect();

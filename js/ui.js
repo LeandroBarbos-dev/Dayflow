@@ -23,6 +23,7 @@ import {
 } from './ai-service.js';
 import { isUidLocked } from './firebase-service.js';
 import { renderProgressRing, renderCategoryDonut, renderWeeklyBarChart } from './charts.js';
+import { calculateDailyScore, calculateStreak, DAILY_POINTS_CAP } from './gamification.js';
 import {
   openModal,
   closeModal,
@@ -32,7 +33,8 @@ import {
   openWorkoutModal,
   openNoteModal,
   openManualLogModal,
-  openCompleteWithTimeModal
+  openCompleteWithTimeModal,
+  openGroupModal
 } from './forms.js';
 
 export {
@@ -44,12 +46,14 @@ export {
   openWorkoutModal,
   openNoteModal,
   openManualLogModal,
-  openCompleteWithTimeModal
+  openCompleteWithTimeModal,
+  openGroupModal
 };
 
 let currentView = 'today';
-let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'ai'
+let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'social' | 'ai'
 let expandedBlockId = null;
+let expandedPeerUid = null;
 let inlineEditBlockId = null;
 let insightsRange = '7d'; // 'today' | '7d' | 'all'
 let pendingAIPlan = null;
@@ -280,6 +284,7 @@ function renderTodayView(state) {
 
   const todayLogs = state.timeLogs.filter((l) => l.date === state.selectedDate);
   const totalTodaySeconds = todayLogs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
+  const score = calculateDailyScore(blocks, state.timeLogs, state.selectedDate);
 
   const activeScopeBlocks = blocks.filter((b) => b.status !== 'cancelled');
   const doneCount = activeScopeBlocks.filter((b) => b.status === 'done').length;
@@ -290,8 +295,9 @@ function renderTodayView(state) {
     <div class="day-summary-bar">
       <div class="day-summary-metrics">
         ${renderProgressRing(completionPct, 36, 4)}
-        <span><strong>${doneCount}/${activeScopeBlocks.length}</strong> concluídos</span>
-        <span>Tempo real: <strong>${formatDurationCompact(totalTodaySeconds)}</strong></span>
+        <span><strong>${doneCount}/${activeScopeBlocks.length}</strong> feitos</span>
+        <span>Tempo: <strong>${formatDurationCompact(totalTodaySeconds)}</strong></span>
+        <button class="points-pill" data-action="open-tools-tab" data-tab="social" title="Pontuação do dia e ranking de amigos">★ ${score.totalPoints} pts</button>
         ${postponedCount > 0 ? `<span class="muted">${postponedCount} postergado(s)</span>` : ''}
       </div>
       <div style="display:flex;gap:6px">
@@ -348,6 +354,7 @@ function renderTodayView(state) {
                const isExpanded = expandedBlockId === b.id;
                const isInlineEditing = inlineEditBlockId === b.id;
                const loggedSec = getBlockLoggedSecondsToday(state, b.id);
+               const blockScore = score.detailsByBlockId[b.id] || { points: 0, adherence: 'none', label: '' };
                const linkedGoal = b.goalId ? state.goals.find((g) => g.id === b.goalId) : null;
                const linkedWorkout = b.workoutId ? state.workouts.find((w) => w.id === b.workoutId) : null;
                const catMeta = getCategoryMeta(b.category);
@@ -432,6 +439,7 @@ function renderTodayView(state) {
                            ${renderCategoryPill(b.category)}
                            ${workoutBadgeHtml}
                            ${renderStatusBadge(b.status)}
+                           ${b.scheduledTime ? `<span>🕒 ${escapeHtml(b.scheduledTime)}</span>` : ''}
                            ${b.plannedMinutes ? `<span>Prev: ${b.plannedMinutes}m</span>` : ''}
                            ${loggedSec > 0 ? `<span>Real: <strong>${formatDurationCompact(loggedSec)}</strong></span>` : ''}
                            ${b.recurringId ? `<span title="Bloco recorrente">↻</span>` : ''}
@@ -442,7 +450,7 @@ function renderTodayView(state) {
                        ${
                          !isInlineEditing
                            ? `<button class="icon-btn icon-btn-sm" data-action="complete-with-time" data-id="${escapeHtml(b.id)}" title="Concluir / registrar tempo manualmente" aria-label="Registrar tempo">⏱</button>
-                              <button class="icon-btn icon-btn-sm" data-action="start-inline-edit" data-id="${escapeHtml(b.id)}" title="Renomear rápido" aria-label="Renomear rápido">✎</button>`
+                              <button class="icon-btn icon-btn-sm desktop-only" data-action="start-inline-edit" data-id="${escapeHtml(b.id)}" title="Renomear rápido" aria-label="Renomear rápido">✎</button>`
                            : ''
                        }
                        ${
@@ -458,6 +466,18 @@ function renderTodayView(state) {
                      isExpanded
                        ? `<div class="block-details">
                             ${workoutChecklistHtml}
+                            ${
+                              blockScore.points > 0
+                                ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:0.78rem">
+                                     <span class="points-pill">+${blockScore.points} pts</span>
+                                     ${
+                                       blockScore.adherence === 'on_time' || blockScore.adherence === 'late'
+                                         ? `<span class="adherence-badge ${blockScore.adherence}">${escapeHtml(blockScore.label)}</span>`
+                                         : `<span class="muted">${escapeHtml(blockScore.label)}</span>`
+                                     }
+                                   </div>`
+                                : ''
+                            }
                             ${linkedGoal ? `<p style="margin:0 0 8px;font-size:0.8rem">Meta vinculada: <strong>${escapeHtml(linkedGoal.title)}</strong></p>` : ''}
 
                             <div class="chip-row" style="margin-top:0">
@@ -789,7 +809,7 @@ function renderRoutinesView(state) {
   `;
 }
 
-/* 4. FERRAMENTAS HUB (Workouts, Notes, Insights, AI) */
+/* 4. FERRAMENTAS HUB (Workouts, Notes, Insights, Social, AI) */
 function renderToolsHub(state) {
   let contentHtml = '';
   if (currentToolsTab === 'workouts') {
@@ -798,6 +818,8 @@ function renderToolsHub(state) {
     contentHtml = renderNotesTool(state);
   } else if (currentToolsTab === 'insights') {
     contentHtml = renderInsightsTool(state);
+  } else if (currentToolsTab === 'social') {
+    contentHtml = renderSocialTool(state);
   } else if (currentToolsTab === 'ai') {
     contentHtml = renderAIToolCard();
   }
@@ -811,6 +833,7 @@ function renderToolsHub(state) {
       <button class="tools-tab ${currentToolsTab === 'workouts' ? 'active' : ''}" data-action="open-tools-tab" data-tab="workouts">Treinos</button>
       <button class="tools-tab ${currentToolsTab === 'notes' ? 'active' : ''}" data-action="open-tools-tab" data-tab="notes">Notas</button>
       <button class="tools-tab ${currentToolsTab === 'insights' ? 'active' : ''}" data-action="open-tools-tab" data-tab="insights">Resumo</button>
+      <button class="tools-tab ${currentToolsTab === 'social' ? 'active' : ''}" data-action="open-tools-tab" data-tab="social">Social</button>
       <button class="tools-tab ${currentToolsTab === 'ai' ? 'active' : ''}" data-action="open-tools-tab" data-tab="ai">✦ IA</button>
     </div>
     ${contentHtml}
@@ -1018,6 +1041,181 @@ function renderInsightsTool(state) {
       <h3 class="card-title">Registros recentes</h3>
       ${renderSearchBar('insights', 'Filtrar histórico por atividade, categoria ou data...')}
       ${logsList}
+    </div>
+  `;
+}
+
+function renderSocialTool(state) {
+  const myProfile = state.profile;
+  const todayKey = getLocalDateKey();
+  const myScore = calculateDailyScore(
+    state.selectedDate === todayKey ? state.dayBlocks : [],
+    state.timeLogs,
+    todayKey
+  );
+  const myStreak = calculateStreak(state.timeLogs, todayKey);
+  const myPoints = myProfile?.todayDate === todayKey ? myProfile.todayPoints ?? myScore.totalPoints : myScore.totalPoints;
+  const myMinutes = myProfile?.todayDate === todayKey ? myProfile.todayMinutes ?? myScore.totalMinutes : myScore.totalMinutes;
+  const shareTitles = myProfile?.shareTitles !== false;
+
+  const friendsList = (myProfile?.friends || [])
+    .map((fUid) => state.friendProfiles[fUid])
+    .filter(Boolean);
+
+  const meEntry = {
+    uid: state.profile?.uid || 'me',
+    displayName: `${state.profile?.displayName || 'Você'} (Você)`,
+    photoURL: state.profile?.photoURL || '',
+    todayPoints: myPoints,
+    todayMinutes: myMinutes,
+    todayDoneCount: myProfile?.todayDoneCount ?? myScore.completedCount,
+    todayTotalCount: myProfile?.todayTotalCount ?? 0,
+    streak: myProfile?.streak ?? myStreak,
+    activeTitle: myProfile?.activeTitle || '',
+    publicBlocks: myProfile?.publicBlocks || [],
+    isMe: true
+  };
+
+  const leaderboard = [meEntry, ...friendsList.map((f) => ({ ...f, isMe: false }))]
+    .map((p) => ({
+      ...p,
+      displayPoints: p.todayDate === todayKey || p.isMe ? p.todayPoints || 0 : 0,
+      displayMinutes: p.todayDate === todayKey || p.isMe ? p.todayMinutes || 0 : 0
+    }))
+    .sort((a, b) => b.displayPoints - a.displayPoints || b.displayMinutes - a.displayMinutes);
+
+  const renderPeerRow = (p, idx, allowRemove = false) => {
+    const isExpanded = expandedPeerUid === p.uid;
+    const blocks = Array.isArray(p.publicBlocks) ? p.publicBlocks : [];
+    return `
+      <div class="leaderboard-row">
+        <div class="leaderboard-main">
+          <div class="leaderboard-left">
+            <span class="rank-badge ${idx === 0 ? 'top-1' : ''}">${idx + 1}</span>
+            ${p.photoURL ? `<img class="avatar" src="${escapeHtml(p.photoURL)}" alt="" style="width:28px;height:28px" />` : ''}
+            <div style="min-width:0">
+              <div style="font-weight:600;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.displayName || 'Usuário')}</div>
+              <div class="block-meta" style="margin-top:2px">
+                <span>${formatDurationCompact((p.displayMinutes || 0) * 60)} reais</span>
+                <span>· ${p.streak || 0}d streak</span>
+                ${p.activeTitle ? `<span style="color:var(--primary)">· ▶ ${escapeHtml(p.activeTitle)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <span class="points-pill">★ ${p.displayPoints} pts</span>
+            ${
+              blocks.length > 0
+                ? `<button class="btn btn-ghost btn-sm" data-action="toggle-peer-expand" data-uid="${escapeHtml(p.uid)}">${isExpanded ? 'Ocultar' : 'Atividades'}</button>`
+                : ''
+            }
+            ${
+              allowRemove && !p.isMe
+                ? `<button class="link-btn" data-action="remove-friend" data-uid="${escapeHtml(p.uid)}" title="Remover amigo">✕</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${
+          isExpanded && blocks.length > 0
+            ? `<div class="peer-blocks-list">
+                 ${blocks
+                   .map(
+                     (b) => `
+                       <div style="display:flex;justify-content:space-between;gap:8px">
+                         <span>${b.status === 'done' ? '✓' : '○'} ${escapeHtml(b.title)}</span>
+                         <span class="muted">${b.adherence === 'on_time' ? 'No prazo' : b.status === 'done' ? 'Feito' : 'Pendente'}</span>
+                       </div>
+                     `
+                   )
+                   .join('')}
+               </div>`
+            : ''
+        }
+      </div>
+    `;
+  };
+
+  const groupsHtml =
+    state.groups.length === 0
+      ? `<p class="muted" style="font-size:0.84rem;margin:8px 0 0">Você ainda não participa de nenhum grupo. Crie um ou entre com código de convite.</p>`
+      : state.groups
+          .map((g) => {
+            const members = (g.memberUids || [])
+              .map((mUid) => {
+                if (mUid === state.profile?.uid) return meEntry;
+                const fp = state.friendProfiles[mUid];
+                return fp ? { ...fp, isMe: false } : { uid: mUid, displayName: 'Membro', todayPoints: 0, todayMinutes: 0 };
+              })
+              .map((p) => ({
+                ...p,
+                displayPoints: p.todayDate === todayKey || p.isMe ? p.todayPoints || 0 : 0,
+                displayMinutes: p.todayDate === todayKey || p.isMe ? p.todayMinutes || 0 : 0
+              }))
+              .sort((a, b) => b.displayPoints - a.displayPoints);
+
+            return `
+              <div class="card" style="margin-top:12px">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                  <div>
+                    <h4 class="card-title" style="margin:0">${escapeHtml(g.name)}</h4>
+                    <span class="muted" style="font-size:0.78rem">${members.length} membro(s)</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span class="friend-code-box" style="font-size:0.8rem;padding:4px 8px">${escapeHtml(g.inviteCode || '')}</span>
+                    <button class="btn btn-ghost btn-sm" data-action="copy-group-code" data-code="${escapeHtml(g.inviteCode || '')}">Copiar convite</button>
+                    <button class="btn btn-danger-ghost btn-sm" data-action="leave-group" data-id="${escapeHtml(g.id)}">Sair</button>
+                  </div>
+                </div>
+                ${members.map((m, idx) => renderPeerRow(m, idx, false)).join('')}
+              </div>
+            `;
+          })
+          .join('');
+
+  return `
+    <div class="card" style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        <div>
+          <h3 class="card-title" style="margin-bottom:4px">Seu Código de Amigo & Pontuação</h3>
+          <p class="muted" style="font-size:0.8rem;margin:0">
+            Pontos = tempo real (≥5m, teto ${DAILY_POINTS_CAP}/dia) + 30% bônus dentro da margem.
+          </p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="friend-code-box">${escapeHtml(myProfile?.friendCode || '------')}</span>
+          <button class="btn btn-ghost btn-sm" data-action="copy-friend-code">Copiar</button>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:0.83rem;cursor:pointer">
+        <input type="checkbox" data-action="toggle-share-titles" ${shareTitles ? 'checked' : ''} />
+        <span>Compartilhar títulos das minhas atividades de hoje com amigos e grupos</span>
+      </label>
+    </div>
+
+    <div class="grid-cards">
+      <div class="card">
+        <h3 class="card-title">Amigos & Ranking de Hoje</h3>
+        <form id="form-add-friend" style="display:flex;gap:6px;margin-bottom:12px">
+          <input class="input" name="friendCode" placeholder="Código do amigo (ex: DF4A92)" style="text-transform:uppercase" required />
+          <button class="btn btn-primary btn-sm" type="submit">Adicionar</button>
+        </form>
+        <div>
+          ${leaderboard.map((p, idx) => renderPeerRow(p, idx, true)).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="stat-row" style="margin-bottom:10px">
+          <h3 class="card-title" style="margin:0">Grupos</h3>
+          <button class="btn btn-primary btn-sm" data-action="open-create-group">+ Criar grupo</button>
+        </div>
+        <form id="form-join-group" style="display:flex;gap:6px;margin-bottom:8px">
+          <input class="input" name="inviteCode" placeholder="Código de convite do grupo" style="text-transform:uppercase" required />
+          <button class="btn btn-ghost btn-sm" type="submit">Entrar</button>
+        </form>
+        ${groupsHtml}
+      </div>
     </div>
   `;
 }
@@ -1376,6 +1574,10 @@ export function openSettingsModal(user, onSignOut) {
 
 export function setExpandedBlockId(id) {
   expandedBlockId = expandedBlockId === id ? null : id;
+}
+
+export function setExpandedPeerUid(uid) {
+  expandedPeerUid = expandedPeerUid === uid ? null : uid;
 }
 
 export function setInlineEditBlockId(id) {
