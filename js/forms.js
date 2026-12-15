@@ -536,7 +536,14 @@ export function openGroupModal() {
   );
 }
 
-export function openGroupTaskModal(groupId) {
+export function openGroupTaskModal(groupId, members = []) {
+  const memberOptions = [
+    `<option value="">Todos do grupo</option>`,
+    ...members.map(
+      (m) => `<option value="${escapeHtml(m.uid)}">${escapeHtml(m.displayName || 'Membro')}</option>`
+    )
+  ].join('');
+
   openModal(
     'Nova Tarefa / Desafio em Grupo',
     `<form id="form-group-task" class="modern-form" data-group-id="${escapeHtml(groupId)}">
@@ -549,8 +556,12 @@ export function openGroupTaskModal(groupId) {
        </div>
 
        <div class="form-section">
-         <div class="form-section-title">Duração sugerida</div>
+         <div class="form-section-title">Duração & Destinatário</div>
          ${renderDurationPresets(30, 'plannedMinutes')}
+         <div class="form-group" style="margin:10px 0 0">
+           <label>Dedicar a (opcional)</label>
+           <select class="select" name="assignedToUid">${memberOptions}</select>
+         </div>
        </div>
 
        <div class="form-section">
@@ -563,4 +574,65 @@ export function openGroupTaskModal(groupId) {
   );
 
   bindInteractiveFormControls();
+}
+
+export function openGroupGoalModal(group) {
+  const existing = group?.collectiveGoal || {};
+  const targetHours = existing.targetMinutes ? Math.round((existing.targetMinutes / 60) * 10) / 10 : 10;
+
+  openModal(
+    'Meta Coletiva do Grupo (7 dias)',
+    `<form id="form-group-goal" class="modern-form" data-group-id="${escapeHtml(group.id)}">
+       <div class="form-section">
+         <div class="form-section-title">Objetivo coletivo</div>
+         <div class="form-group">
+           <label>Título da meta</label>
+           <input class="input input-lg" name="title" value="${escapeHtml(existing.title || '')}" placeholder="Ex: Somar 15h focadas na semana" />
+         </div>
+         <div class="form-group" style="margin-bottom:0">
+           <label>Meta de horas totais do grupo (na semana)</label>
+           <input class="input" type="number" name="targetHours" min="1" step="0.5" value="${targetHours}" style="max-width:140px" />
+         </div>
+         <p class="muted" style="font-size:0.78rem;margin:8px 0 0">
+           Soma automaticamente os minutos reais dos últimos 7 dias de todos os membros. (Deixe o título vazio para remover.)
+         </p>
+       </div>
+       <button class="btn btn-primary btn-lg btn-full" type="submit">Salvar meta coletiva</button>
+     </form>`
+  );
+}
+
+export function openShareTemplateModal(groupId) {
+  const routines = store.state.routines || [];
+  const workouts = store.state.workouts || [];
+
+  const routineOpts = routines.map(
+    (r) => `<option value="routine:${escapeHtml(r.id)}">↻ Rotina: ${escapeHtml(r.name)} (${(r.blocks || []).length} blocos)</option>`
+  );
+  const workoutOpts = workouts.map(
+    (w) => `<option value="workout:${escapeHtml(w.id)}">🏋 Ficha: ${escapeHtml(w.name)} (${(w.exercises || []).length} ex.)</option>`
+  );
+  const allOpts = [...routineOpts, ...workoutOpts];
+
+  openModal(
+    'Compartilhar Rotina ou Treino no Grupo',
+    `<form id="form-share-template" class="modern-form" data-group-id="${escapeHtml(groupId)}">
+       <div class="form-section">
+         <div class="form-section-title">Escolha um modelo seu</div>
+         ${
+           allOpts.length === 0
+             ? `<p class="muted" style="font-size:0.85rem;margin:0">Você ainda não tem rotinas ou fichas de treino criadas para compartilhar.</p>`
+             : `<select class="select" name="templateRef" required>${allOpts.join('')}</select>
+                <p class="muted" style="font-size:0.78rem;margin:8px 0 0">
+                  Os membros do grupo poderão salvar uma cópia nas próprias rotinas/treinos ou aplicar direto no dia.
+                </p>`
+         }
+       </div>
+       ${
+         allOpts.length > 0
+           ? `<button class="btn btn-primary btn-lg btn-full" type="submit">Compartilhar no grupo</button>`
+           : ''
+       }
+     </form>`
+  );
 }

@@ -41,7 +41,9 @@ import {
   openManualLogModal,
   openCompleteWithTimeModal,
   openGroupModal,
-  openGroupTaskModal
+  openGroupTaskModal,
+  openGroupGoalModal,
+  openShareTemplateModal
 } from './forms.js';
 
 export {
@@ -55,12 +57,15 @@ export {
   openManualLogModal,
   openCompleteWithTimeModal,
   openGroupModal,
-  openGroupTaskModal
+  openGroupTaskModal,
+  openGroupGoalModal,
+  openShareTemplateModal
 };
 
 let currentView = 'today';
 let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'social' | 'ai'
 let activeSocialDetail = null; // { type: 'friend', uid } | { type: 'group', id } | null
+let groupRankRange = 'today'; // 'today' | '7d'
 let expandedBlockId = null;
 let expandedPeerUid = null;
 let inlineEditBlockId = null;
@@ -1349,20 +1354,66 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
 
   const members = (group.memberUids || [])
     .map((mUid) => {
-      if (mUid === state.profile?.uid) return meEntry;
+      if (mUid === state.profile?.uid) {
+        return {
+          ...meEntry,
+          weeklyPoints: state.profile?.weeklyPoints ?? meEntry.todayPoints,
+          weeklyMinutes: state.profile?.weeklyMinutes ?? meEntry.todayMinutes
+        };
+      }
       const fp = state.friendProfiles[mUid];
-      return fp ? { ...fp, isMe: false } : { uid: mUid, displayName: 'Membro', todayPoints: 0, todayMinutes: 0 };
+      return fp ? { ...fp, isMe: false } : { uid: mUid, displayName: 'Membro', todayPoints: 0, todayMinutes: 0, weeklyPoints: 0, weeklyMinutes: 0 };
     })
-    .map((p) => ({
-      ...p,
-      displayPoints: p.todayDate === todayKey || p.isMe ? p.todayPoints || 0 : 0,
-      displayMinutes: p.todayDate === todayKey || p.isMe ? p.todayMinutes || 0 : 0
-    }))
+    .map((p) => {
+      const useWeekly = groupRankRange === '7d';
+      const pts = useWeekly
+        ? p.weeklyPoints || 0
+        : p.todayDate === todayKey || p.isMe
+          ? p.todayPoints || 0
+          : 0;
+      const mins = useWeekly
+        ? p.weeklyMinutes || 0
+        : p.todayDate === todayKey || p.isMe
+          ? p.todayMinutes || 0
+          : 0;
+      return {
+        ...p,
+        displayPoints: pts,
+        displayMinutes: mins,
+        resolvedWeeklyMinutes: p.weeklyMinutes || 0
+      };
+    })
     .sort((a, b) => b.displayPoints - a.displayPoints || b.displayMinutes - a.displayMinutes);
 
   const tasks = state.activeGroupTasks || [];
   const cheers = state.activeGroupCheers || [];
+  const templates = state.activeGroupTemplates || [];
   const myUid = state.profile?.uid || '';
+
+  // Collective goal progress (sum of all members' 7-day minutes)
+  const collectiveGoal = group.collectiveGoal;
+  const totalGroupWeeklyMins = members.reduce((s, m) => s + (m.resolvedWeeklyMinutes || 0), 0);
+  const goalTargetMins = collectiveGoal?.targetMinutes || 0;
+  const goalPct = goalTargetMins > 0 ? Math.min(100, Math.round((totalGroupWeeklyMins / goalTargetMins) * 100)) : 0;
+
+  const collectiveGoalHtml = collectiveGoal?.title
+    ? `<div class="card" style="margin-bottom:14px">
+         <div class="stat-row" style="margin-bottom:6px">
+           <div>
+             <span class="muted" style="font-size:0.74rem;text-transform:uppercase;font-weight:600">Meta Coletiva (7 dias)</span>
+             <h4 class="card-title" style="margin:2px 0 0">${escapeHtml(collectiveGoal.title)}</h4>
+           </div>
+           <div style="text-align:right">
+             <strong>${formatDurationCompact(totalGroupWeeklyMins * 60)}</strong>
+             <span class="muted" style="font-size:0.8rem"> / ${formatDurationCompact(goalTargetMins * 60)} (${goalPct}%)</span>
+             <div><button class="link-btn" data-action="open-group-goal" data-id="${escapeHtml(group.id)}">Editar</button></div>
+           </div>
+         </div>
+         <div class="progress-track">
+           <div class="progress-fill" style="width:${goalPct}%;background:var(--success)"></div>
+         </div>
+       </div>`
+    : '';
 
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px">
@@ -1378,15 +1429,26 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
           <h3 class="card-title" style="margin:0;font-size:1.15rem">${escapeHtml(group.name)}</h3>
-          <span class="muted" style="font-size:0.82rem">${members.length} membro(s) · Ranking ao vivo de hoje</span>
+          <span class="muted" style="font-size:0.82rem">${members.length} membro(s) · Ranking ao vivo</span>
         </div>
-        <button class="btn btn-primary btn-sm" data-action="open-add-group-task" data-id="${escapeHtml(group.id)}">+ Tarefa em grupo</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${!collectiveGoal?.title ? `<button class="btn btn-ghost btn-sm" data-action="open-group-goal" data-id="${escapeHtml(group.id)}">+ Meta coletiva</button>` : ''}
+          <button class="btn btn-primary btn-sm" data-action="open-add-group-task" data-id="${escapeHtml(group.id)}">+ Tarefa em grupo</button>
+        </div>
       </div>
     </div>
 
+    ${collectiveGoalHtml}
+
     <div class="grid-cards" style="margin-bottom:14px">
       <div class="card">
-        <h3 class="card-title">Comparativo do Grupo (Hoje)</h3>
+        <div class="stat-row" style="margin-bottom:10px">
+          <h3 class="card-title" style="margin:0">Comparativo do Grupo</h3>
+          <div style="display:flex;gap:4px">
+            <button class="btn btn-sm ${groupRankRange === 'today' ? 'btn-primary' : 'btn-ghost'}" data-action="set-group-range" data-range="today">Hoje</button>
+            <button class="btn btn-sm ${groupRankRange === '7d' ? 'btn-primary' : 'btn-ghost'}" data-action="set-group-range" data-range="7d">7 dias</button>
+          </div>
+        </div>
         ${renderGroupComparisonChart(members)}
       </div>
 
@@ -1464,6 +1526,11 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
                              <div class="block-title">${escapeHtml(t.title)}</div>
                              <div class="block-meta">
                                ${renderCategoryPill(t.category)}
+                               ${
+                                 t.assignedToUid
+                                   ? `<span class="cat-pill" style="background:${t.assignedToUid === myUid ? 'var(--primary-soft)' : 'var(--surface-subtle)'};color:${t.assignedToUid === myUid ? 'var(--primary)' : 'var(--text)'}">Para: ${escapeHtml(t.assignedToName || 'Membro')}</span>`
+                                   : ''
+                               }
                                <span>${t.plannedMinutes || 30}m</span>
                                <span>· <strong>${doneUids.length}/${members.length}</strong> concluíram (${pct}%)</span>
                                <span>· por ${escapeHtml(t.createdByName || 'Membro')}</span>
@@ -1485,6 +1552,50 @@ function renderGroupDetail(state, groupId, meEntry, todayKey) {
                                : ''
                            }
                          </div>
+                       </div>
+                     </div>
+                   `;
+                 })
+                 .join('')}
+             </div>`
+      }
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="stat-row" style="margin-bottom:10px">
+        <h3 class="card-title" style="margin:0">Biblioteca do Grupo (Rotinas & Treinos)</h3>
+        <button class="btn btn-ghost btn-sm" data-action="open-share-template" data-id="${escapeHtml(group.id)}">+ Compartilhar meu modelo</button>
+      </div>
+      ${
+        templates.length === 0
+          ? `<p class="muted" style="font-size:0.84rem;margin:0">Nenhuma rotina ou ficha de treino compartilhada ainda.</p>`
+          : `<div class="grid-cards">
+               ${templates
+                 .map((tpl) => {
+                   const isWorkout = tpl.kind === 'workout';
+                   const countLabel = isWorkout
+                     ? `${(tpl.exercises || []).length} exercício(s)`
+                     : `${(tpl.blocks || []).length} bloco(s)`;
+                   return `
+                     <div class="card" style="background:var(--bg);padding:12px 14px">
+                       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                         <div>
+                           <div style="font-weight:600;font-size:0.92rem">${escapeHtml(tpl.name)}</div>
+                           <div class="block-meta">
+                             <span class="cat-pill" style="background:var(--surface-subtle);color:var(--text)">${isWorkout ? '🏋 Ficha de Treino' : '↻ Rotina'}</span>
+                             <span>${countLabel}</span>
+                             <span>· por ${escapeHtml(tpl.sharedByName || 'Membro')}</span>
+                           </div>
+                         </div>
+                         ${
+                           tpl.sharedByUid === myUid
+                             ? `<button class="link-btn" data-action="delete-group-template" data-group-id="${escapeHtml(group.id)}" data-tpl-id="${escapeHtml(tpl.id)}">✕</button>`
+                             : ''
+                         }
+                       </div>
+                       <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+                         <button class="btn btn-primary btn-sm" data-action="apply-group-template" data-tpl-id="${escapeHtml(tpl.id)}">+ Aplicar hoje</button>
+                         <button class="btn btn-ghost btn-sm" data-action="import-group-template" data-tpl-id="${escapeHtml(tpl.id)}">Salvar nos meus</button>
                        </div>
                      </div>
                    `;
@@ -1885,6 +1996,10 @@ export function setExpandedPeerUid(uid) {
 
 export function setActiveSocialDetail(detail) {
   activeSocialDetail = detail || null;
+}
+
+export function setGroupRankRange(range) {
+  groupRankRange = range === '7d' ? '7d' : 'today';
 }
 
 export function setInlineEditBlockId(id) {

@@ -54,6 +54,11 @@ service cloud.firestore {
         allow create: if isSignedIn() && request.resource.data.fromUid == request.auth.uid;
         allow delete: if isSignedIn() && resource.data.fromUid == request.auth.uid;
       }
+
+      // Biblioteca de rotinas e fichas de treino compartilhadas no grupo
+      match /templates/{tplId} {
+        allow read, write: if isSignedIn();
+      }
     }
 
     // Índice de códigos de convite de grupos

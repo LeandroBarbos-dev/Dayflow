@@ -28,12 +28,15 @@ import {
   openCompleteWithTimeModal,
   openGroupModal,
   openGroupTaskModal,
+  openGroupGoalModal,
+  openShareTemplateModal,
   openAIModal,
   openSettingsModal,
   closeModal,
   setExpandedBlockId,
   setExpandedPeerUid,
   setActiveSocialDetail,
+  setGroupRankRange,
   setInlineEditBlockId,
   setInsightsRange,
   createSubtaskFromInput
@@ -402,7 +405,38 @@ function bindGlobalEvents() {
       setActiveSocialDetail(null);
       renderCurrentView(store.state);
     } else if (action === 'open-add-group-task') {
-      openGroupTaskModal(id);
+      const grp = store.state.groups.find((g) => g.id === id);
+      const members = (grp?.memberUids || []).map((mUid) => {
+        if (mUid === store.state.profile?.uid) {
+          return { uid: mUid, displayName: `${store.state.profile?.displayName || 'Você'} (Você)` };
+        }
+        const fp = store.state.friendProfiles[mUid];
+        return { uid: mUid, displayName: fp?.displayName || 'Membro' };
+      });
+      openGroupTaskModal(id, members);
+    } else if (action === 'open-group-goal') {
+      const grp = store.state.groups.find((g) => g.id === id);
+      if (grp) openGroupGoalModal(grp);
+    } else if (action === 'open-share-template') {
+      openShareTemplateModal(id);
+    } else if (action === 'set-group-range') {
+      setGroupRankRange(target.dataset.range);
+      renderCurrentView(store.state);
+    } else if (action === 'import-group-template') {
+      const tpl = store.state.activeGroupTemplates.find((t) => t.id === target.dataset.tplId);
+      if (tpl) {
+        await store.importGroupTemplate(tpl, { applyToday: false });
+        showToast(`"${tpl.name}" salvo nos seus modelos!`);
+      }
+    } else if (action === 'apply-group-template') {
+      const tpl = store.state.activeGroupTemplates.find((t) => t.id === target.dataset.tplId);
+      if (tpl) {
+        await store.importGroupTemplate(tpl, { applyToday: true });
+        showToast(`"${tpl.name}" salvo e aplicado no seu dia!`);
+      }
+    } else if (action === 'delete-group-template') {
+      await store.deleteGroupTemplate(target.dataset.groupId, target.dataset.tplId);
+      showToast('Modelo removido da biblioteca do grupo.');
     } else if (action === 'toggle-group-task') {
       await store.toggleGroupTaskDone(target.dataset.groupId, target.dataset.taskId);
     } else if (action === 'delete-group-task') {
@@ -607,7 +641,9 @@ function bindGlobalEvents() {
         'form-manual-log',
         'form-complete-time',
         'form-create-group',
-        'form-group-task'
+        'form-group-task',
+        'form-group-goal',
+        'form-share-template'
       ].includes(form.id)
     ) {
       return;
@@ -803,14 +839,45 @@ function bindGlobalEvents() {
       }
     } else if (form.id === 'form-group-task') {
       const groupId = form.dataset.groupId;
+      const assignedToUid = String(fd.get('assignedToUid') || '').trim();
+      let assignedToName = '';
+      if (assignedToUid) {
+        if (assignedToUid === store.state.profile?.uid) {
+          assignedToName = store.state.profile?.displayName || 'Você';
+        } else {
+          assignedToName = store.state.friendProfiles[assignedToUid]?.displayName || 'Membro';
+        }
+      }
       await store.saveGroupTask(groupId, {
         title: String(fd.get('title') || ''),
         category: String(fd.get('category') || 'projetos'),
         plannedMinutes: Number(fd.get('plannedMinutes') || 30),
+        assignedToUid,
+        assignedToName,
         notes: String(fd.get('notes') || '')
       });
       closeModal();
       showToast('Tarefa publicada no grupo!');
+    } else if (form.id === 'form-group-goal') {
+      const groupId = form.dataset.groupId;
+      const hours = Number(fd.get('targetHours') || 10);
+      await store.setGroupGoal(groupId, {
+        title: String(fd.get('title') || ''),
+        targetMinutes: Math.round(hours * 60)
+      });
+      closeModal();
+      showToast('Meta coletiva atualizada!');
+    } else if (form.id === 'form-share-template') {
+      const groupId = form.dataset.groupId;
+      const ref = String(fd.get('templateRef') || '');
+      const [kind, sourceId] = ref.split(':');
+      try {
+        const shared = await store.shareTemplateToGroup(groupId, { kind, sourceId });
+        closeModal();
+        if (shared) showToast(`"${shared.name}" compartilhado com o grupo!`);
+      } catch (err) {
+        showToast(err?.message || 'Erro ao compartilhar.', { isError: true });
+      }
     }
   });
 

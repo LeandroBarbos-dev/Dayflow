@@ -47,6 +47,7 @@ class DayflowStore {
       groups: [],
       activeGroupTasks: [],
       activeGroupCheers: [],
+      activeGroupTemplates: [],
       activeFriendCheers: [],
       preferences: {
         viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages'
@@ -1006,6 +1007,19 @@ class DayflowStore {
     const streak = calculateStreak(this.state.timeLogs, todayKey);
     const shareTitles = this.state.profile?.shareTitles !== false;
 
+    // 7-day real time & points (anti-cheat capped per day)
+    let weeklyMinutes = 0;
+    let weeklyPoints = 0;
+    for (let i = 0; i < 7; i++) {
+      const dk = shiftDateKey(todayKey, -i);
+      const dayScore =
+        dk === todayKey
+          ? score
+          : calculateDailyScore([], this.state.timeLogs, dk);
+      weeklyMinutes += dayScore.totalMinutes;
+      weeklyPoints += dayScore.totalPoints;
+    }
+
     const activeScope = todayBlocks.filter((b) => b.status !== 'cancelled');
     const publicBlocks = shareTitles
       ? activeScope.slice(0, 12).map((b) => ({
@@ -1031,6 +1045,8 @@ class DayflowStore {
         todayDoneCount: score.completedCount,
         todayTotalCount: activeScope.length,
         onTimeCount: score.onTimeCount,
+        weeklyPoints,
+        weeklyMinutes,
         streak,
         activeTitle,
         publicBlocks,
@@ -1136,6 +1152,7 @@ class DayflowStore {
     this.detailUnsubs = [];
     this.state.activeGroupTasks = [];
     this.state.activeGroupCheers = [];
+    this.state.activeGroupTemplates = [];
     this.state.activeFriendCheers = [];
   }
 
@@ -1164,6 +1181,18 @@ class DayflowStore {
     this.detailUnsubs.push(
       onSnapshot(cheersQ, (snap) => {
         this.state.activeGroupCheers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.emit();
+      })
+    );
+
+    const templatesQ = query(
+      collection(db, 'groups', groupId, 'templates'),
+      orderBy('createdAt', 'desc'),
+      limit(40)
+    );
+    this.detailUnsubs.push(
+      onSnapshot(templatesQ, (snap) => {
+        this.state.activeGroupTemplates = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         this.emit();
       })
     );
@@ -1197,6 +1226,8 @@ class DayflowStore {
       category: sanitizeCategory(task.category || 'projetos'),
       plannedMinutes: Number(task.plannedMinutes) || 30,
       notes: String(task.notes || '').trim(),
+      assignedToUid: String(task.assignedToUid || '').trim(),
+      assignedToName: String(task.assignedToName || '').trim(),
       createdBy: task.createdBy || this.uid,
       createdByName: task.createdByName || this.userMeta.displayName,
       completedBy: Array.isArray(task.completedBy) ? task.completedBy : [],
@@ -1295,6 +1326,94 @@ class DayflowStore {
       message: String(message || '').trim(),
       createdAt: Date.now()
     });
+  }
+
+  async setGroupGoal(groupId, { title, targetMinutes }) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId) return;
+    const cleanTitle = String(title || '').trim();
+    const mins = Math.max(30, Number(targetMinutes) || 600);
+    await updateDoc(doc(db, 'groups', groupId), {
+      collectiveGoal: cleanTitle ? { title: cleanTitle, targetMinutes: mins } : deleteField(),
+      updatedAt: Date.now()
+    });
+  }
+
+  async shareTemplateToGroup(groupId, { kind, sourceId }) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId || !sourceId) return null;
+
+    let payload = null;
+    if (kind === 'workout') {
+      const w = this.state.workouts.find((x) => x.id === sourceId);
+      if (!w) throw new Error('Ficha de treino não encontrada.');
+      payload = {
+        kind: 'workout',
+        name: w.name,
+        description: w.type || 'Treino',
+        estimatedMinutes: w.estimatedMinutes || 45,
+        notes: w.notes || '',
+        exercises: w.exercises || []
+      };
+    } else {
+      const r = this.state.routines.find((x) => x.id === sourceId);
+      if (!r) throw new Error('Rotina não encontrada.');
+      payload = {
+        kind: 'routine',
+        name: r.name,
+        description: r.description || '',
+        blocks: r.blocks || []
+      };
+    }
+
+    const id = generateId('gtpl');
+    await setDoc(doc(db, 'groups', groupId, 'templates', id), {
+      id,
+      ...payload,
+      sharedByUid: this.uid,
+      sharedByName: this.userMeta.displayName,
+      createdAt: Date.now()
+    });
+    return payload;
+  }
+
+  async importGroupTemplate(template, { applyToday = false } = {}) {
+    if (!template) return null;
+    if (template.kind === 'workout') {
+      const saved = await this.saveWorkout({
+        name: template.name,
+        type: template.description || 'Treino',
+        estimatedMinutes: template.estimatedMinutes || 45,
+        notes: template.notes || '',
+        exercises: (template.exercises || []).map((ex) => ({
+          name: ex.name,
+          prescription: ex.prescription || '',
+          loadNote: ex.loadNote || ''
+        }))
+      });
+      if (applyToday && saved) {
+        await this.addWorkoutToDay(saved.id);
+      }
+      return saved;
+    }
+
+    const routineId = generateId('rtn');
+    await this.saveRoutine({
+      id: routineId,
+      name: template.name,
+      description: template.description || '',
+      blocks: template.blocks || []
+    });
+    if (applyToday) {
+      await this.applyRoutineToDay(routineId);
+    }
+    return { id: routineId, name: template.name };
+  }
+
+  async deleteGroupTemplate(groupId, tplId) {
+    const db = getDb();
+    if (!db || !this.uid || !groupId || !tplId) return;
+    await deleteDoc(doc(db, 'groups', groupId, 'templates', tplId));
   }
 
   /**
