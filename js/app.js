@@ -8,7 +8,7 @@ import {
 import { store } from './store.js';
 import { shiftDateKey, getLocalDateKey } from './utils.js';
 import { generateShortFootnote } from './ai-service.js';
-import { checkAlarms, requestNotificationPermission } from './alarms.js';
+import { checkAlarms, requestNotificationPermission, unlockAudio } from './alarms.js';
 import {
   applyTheme,
   getSavedTheme,
@@ -1153,16 +1153,36 @@ function startApp() {
     renderCurrentView(state);
   });
 
-  setInterval(() => {
-    if (store.state.activeSession || store.state.activeBreak || document.querySelector('[data-live-since]')) {
-      updateActiveTimerDisplay(store.state);
-    }
+  const runAlarmCheck = () => {
     checkAlarms(store.state, showToast, () => {
-      // Keep break banner visible at 00:00 if there's a next block, or clear if none
       if (!store.state.activeBreak?.nextBlockId) {
         store.clearBreak();
       }
     });
+  };
+
+  // Unlock Web Audio on first user interaction so background timers can play sound
+  const handleFirstGesture = () => {
+    unlockAudio();
+  };
+  document.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+  document.addEventListener('keydown', handleFirstGesture, { passive: true });
+
+  // Catch up immediately when returning to tab or unlocking phone
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (store.state.activeSession || store.state.activeBreak) {
+        updateActiveTimerDisplay(store.state);
+      }
+      runAlarmCheck();
+    }
+  });
+
+  setInterval(() => {
+    if (store.state.activeSession || store.state.activeBreak || document.querySelector('[data-live-since]')) {
+      updateActiveTimerDisplay(store.state);
+    }
+    runAlarmCheck();
   }, 1000);
 
   subscribeAuth((user, err) => {

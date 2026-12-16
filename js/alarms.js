@@ -5,6 +5,10 @@ const alertedSessionIds = new Set();
 const alertedScheduledKeys = new Set();
 const alertedBreakIds = new Set();
 
+let sharedAudioCtx = null;
+let originalDocTitle = typeof document !== 'undefined' ? document.title : 'Dayflow';
+let titleFlashTimer = null;
+
 export function isSoundEnabled() {
   return localStorage.getItem(SOUND_KEY) !== 'false';
 }
@@ -28,13 +32,37 @@ export async function requestNotificationPermission() {
   }
 }
 
-export function playChime(kind = 'done') {
-  if (!isSoundEnabled() || typeof window === 'undefined') return;
+/**
+ * Must be called on user interaction (click/tap) so browsers allow
+ * playing audio later from timers without autoplay blocking.
+ */
+export function unlockAudio() {
+  if (typeof window === 'undefined') return null;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
+  if (!AudioCtx) return null;
 
   try {
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export async function playChime(kind = 'done') {
+  if (!isSoundEnabled() || typeof window === 'undefined') return;
+  const ctx = unlockAudio();
+  if (!ctx) return;
+
+  try {
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
     const notes =
       kind === 'start'
         ? [523.25, 659.25] // C5 -> E5
@@ -50,23 +78,50 @@ export function playChime(kind = 'done') {
 
       const t0 = ctx.currentTime + idx * 0.14;
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.16, t0 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
+      gain.gain.exponentialRampToValueAtTime(0.22, t0 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.38);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(t0);
-      osc.stop(t0 + 0.36);
+      osc.stop(t0 + 0.4);
     });
   } catch {
-    // AudioContext may be blocked before user interaction
+    // AudioContext blocked
   }
+}
+
+function flashDocumentTitle(label) {
+  if (typeof document === 'undefined') return;
+  if (titleFlashTimer) clearInterval(titleFlashTimer);
+  let toggle = false;
+  let ticks = 0;
+  titleFlashTimer = setInterval(() => {
+    toggle = !toggle;
+    document.title = toggle ? `⏰ ${label}` : originalDocTitle;
+    ticks += 1;
+    if (ticks >= 10 || document.visibilityState === 'visible') {
+      clearInterval(titleFlashTimer);
+      titleFlashTimer = null;
+      document.title = originalDocTitle;
+    }
+  }, 1000);
 }
 
 export async function triggerAlert({ title, body, tag, kind = 'done' }, onToast) {
   playChime(kind);
+  flashDocumentTitle(title);
+
+  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    try {
+      navigator.vibrate([220, 100, 220]);
+    } catch {
+      // ignore
+    }
+  }
+
   if (onToast) {
-    onToast(`${title} — ${body}`, { duration: 4800 });
+    onToast(`${title} — ${body}`, { duration: 5500 });
   }
 
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -78,7 +133,8 @@ export async function triggerAlert({ title, body, tag, kind = 'done' }, onToast)
             body,
             icon: './assets/icon-192.png',
             badge: './assets/icon-192.png',
-            tag
+            tag,
+            requireInteraction: true
           });
           return;
         }
@@ -90,9 +146,15 @@ export async function triggerAlert({ title, body, tag, kind = 'done' }, onToast)
   }
 }
 
-function getCurrentHHMM() {
+function parseHMToMinutes(hm) {
+  if (!hm || !/^\d{2}:\d{2}$/.test(hm)) return null;
+  const [h, m] = hm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function getCurrentMinutesOfDay() {
   const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  return now.getHours() * 60 + now.getMinutes();
 }
 
 export function checkAlarms(state, onToast, onBreakFinished) {
@@ -135,24 +197,27 @@ export function checkAlarms(state, onToast, onBreakFinished) {
     if (onBreakFinished) onBreakFinished(brk);
   }
 
-  // 3. Scheduled time alarm for pending blocks today
+  // 3. Scheduled time alarm for pending blocks today (with 15-min catch-up window if tab was throttled)
   const todayKey = getLocalDateKey();
   if (state.selectedDate === todayKey && Array.isArray(state.dayBlocks)) {
-    const currentHM = getCurrentHHMM();
+    const currentMin = getCurrentMinutesOfDay();
     for (const b of state.dayBlocks) {
-      if (b.status === 'pending' && b.scheduledTime && b.scheduledTime === currentHM) {
-        const key = `${todayKey}_${b.id}_${b.scheduledTime}`;
-        if (!alertedScheduledKeys.has(key)) {
-          alertedScheduledKeys.add(key);
-          triggerAlert(
-            {
-              title: `🕒 Hora marcada (${b.scheduledTime})`,
-              body: `Lembrete para iniciar: "${b.title}"`,
-              tag: `dayflow-sched-${key}`,
-              kind: 'start'
-            },
-            onToast
-          );
+      if (b.status === 'pending' && b.scheduledTime) {
+        const schedMin = parseHMToMinutes(b.scheduledTime);
+        if (schedMin !== null && currentMin >= schedMin && currentMin <= schedMin + 15) {
+          const key = `${todayKey}_${b.id}_${b.scheduledTime}`;
+          if (!alertedScheduledKeys.has(key)) {
+            alertedScheduledKeys.add(key);
+            triggerAlert(
+              {
+                title: `🕒 Hora marcada (${b.scheduledTime})`,
+                body: `Lembrete para iniciar: "${b.title}"`,
+                tag: `dayflow-sched-${key}`,
+                kind: 'start'
+              },
+              onToast
+            );
+          }
         }
       }
     }
