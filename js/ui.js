@@ -24,6 +24,13 @@ import {
 } from './ai-service.js';
 import { isUidLocked } from './firebase-service.js';
 import {
+  isSoundEnabled,
+  setSoundEnabled,
+  getNotificationPermission,
+  requestNotificationPermission,
+  playChime
+} from './alarms.js';
+import {
   renderProgressRing,
   renderCategoryDonut,
   renderWeeklyBarChart,
@@ -45,7 +52,8 @@ import {
   openGroupTaskModal,
   openGroupGoalModal,
   openShareTemplateModal,
-  openCategoryModal
+  openCategoryModal,
+  openPostTaskFlowModal
 } from './forms.js';
 
 export {
@@ -62,7 +70,8 @@ export {
   openGroupTaskModal,
   openGroupGoalModal,
   openShareTemplateModal,
-  openCategoryModal
+  openCategoryModal,
+  openPostTaskFlowModal
 };
 
 let currentView = 'today';
@@ -216,6 +225,22 @@ export function updateTopbarAndBanner(state) {
       banner.classList.add('hidden');
     }
   }
+
+  const breakBanner = document.getElementById('break-banner');
+  const breakTitle = document.getElementById('break-next-title');
+  const breakStartBtn = document.getElementById('btn-start-from-break');
+  if (breakBanner && breakTitle) {
+    if (state.activeBreak) {
+      breakBanner.classList.remove('hidden');
+      breakTitle.textContent = state.activeBreak.nextBlockTitle
+        ? `Próxima: ${state.activeBreak.nextBlockTitle}`
+        : `Pausa de ${state.activeBreak.minutes} min`;
+      breakStartBtn?.classList.toggle('hidden', !state.activeBreak.nextBlockId);
+      updateActiveTimerDisplay(state);
+    } else {
+      breakBanner.classList.add('hidden');
+    }
+  }
 }
 
 export function updateActiveTimerDisplay(state) {
@@ -223,6 +248,14 @@ export function updateActiveTimerDisplay(state) {
   if (timerEl && state.activeSession) {
     const elapsed = Math.max(0, Math.floor((Date.now() - state.activeSession.startTime) / 1000));
     timerEl.textContent = formatTimerClock(elapsed);
+  }
+
+  const breakTimerEl = document.getElementById('break-timer');
+  if (breakTimerEl && state.activeBreak) {
+    const remaining = Math.max(0, Math.ceil((state.activeBreak.endTime - Date.now()) / 1000));
+    const mins = Math.floor(remaining / 60);
+    const secs = remaining % 60;
+    breakTimerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
 
   // Also tick any live group task member timers visible on screen
@@ -336,6 +369,11 @@ function renderTodayView(state) {
         ${postponedCount > 0 ? `<span class="muted">${postponedCount} postergado(s)</span>` : ''}
       </div>
       <div style="display:flex;gap:6px">
+        ${
+          getNotificationPermission() === 'default'
+            ? `<button class="btn btn-ghost btn-sm" data-action="enable-notifications" title="Ativar notificações e alarmes">🔔 Alertas</button>`
+            : ''
+        }
         <button class="btn btn-ghost btn-sm" data-action="pull-yesterday" title="Trazer pendentes/postergados de ontem">↺ Ontem</button>
         <button class="btn btn-ghost btn-sm" data-action="open-tools-tab" data-tab="insights">Resumo ›</button>
       </div>
@@ -2030,6 +2068,26 @@ export function openSettingsModal(user, onSignOut) {
       </form>
 
       <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:12px">
+        <label style="display:block;font-size:0.8rem;font-weight:500;color:var(--text-muted);margin-bottom:8px">Alarmes & Notificações</label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;cursor:pointer;margin-bottom:8px">
+          <input type="checkbox" id="chk-alarm-sound" ${isSoundEnabled() ? 'checked' : ''} />
+          <span>Tocar alarme sonoro ao finalizar tempo, pausa ou hora marcada</span>
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-req-notif">
+            ${
+              getNotificationPermission() === 'granted'
+                ? '✓ Notificações ativadas'
+                : getNotificationPermission() === 'denied'
+                  ? 'Notificações bloqueadas no navegador'
+                  : '🔔 Ativar notificações'
+            }
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-test-chime">🔊 Testar alarme</button>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:12px">
         <div class="stat-row" style="margin-bottom:8px">
           <label style="font-size:0.8rem;font-weight:500;color:var(--text-muted);margin:0">Categorias Personalizadas (0x pts no ranking)</label>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-open-custom-cat">+ Categoria</button>
@@ -2104,6 +2162,22 @@ export function openSettingsModal(user, onSignOut) {
     setGeminiApiKey(fd.get('geminiKey'));
     setGeminiModel(fd.get('geminiModel'));
     showToast('Configurações de IA salvas localmente!');
+  });
+
+  document.getElementById('chk-alarm-sound')?.addEventListener('change', (e) => {
+    setSoundEnabled(e.target.checked);
+    showToast(e.target.checked ? 'Som dos alarmes ativado.' : 'Som dos alarmes silenciado.');
+  });
+
+  document.getElementById('btn-req-notif')?.addEventListener('click', async () => {
+    const res = await requestNotificationPermission();
+    showToast(res === 'granted' ? 'Notificações ativadas!' : 'Permissão não concedida.');
+    openSettingsModal(user, onSignOut);
+  });
+
+  document.getElementById('btn-test-chime')?.addEventListener('click', () => {
+    playChime('done');
+    showToast('Alarme de teste tocado!');
   });
 
   document.getElementById('btn-open-custom-cat')?.addEventListener('click', () => {

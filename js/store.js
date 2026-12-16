@@ -38,6 +38,7 @@ class DayflowStore {
       selectedDate: getLocalDateKey(),
       dayBlocks: [],
       activeSession: null,
+      activeBreak: null,
       timeLogs: [],
       routines: [],
       recurringBlocks: [],
@@ -637,12 +638,14 @@ class DayflowStore {
     await this.updateBlock(blockId, { status: 'active' });
 
     const startTime = Date.now();
+    this.clearBreak();
     const activeRef = doc(db, 'users', this.uid, 'meta', 'activeSession');
     await setDoc(activeRef, {
       blockId: block.id,
       date: this.state.selectedDate,
       title: block.title,
       category: block.category,
+      plannedMinutes: Number(block.plannedMinutes) || 0,
       groupId: block.groupId || '',
       groupTaskId: block.groupTaskId || '',
       startTime
@@ -651,6 +654,34 @@ class DayflowStore {
     if (block.groupId && block.groupTaskId) {
       await this.setGroupTaskActiveMember(block.groupId, block.groupTaskId, startTime);
     }
+  }
+
+  getNextPendingBlock(excludeBlockId = null) {
+    return (
+      this.state.dayBlocks.find(
+        (b) => b.status === 'pending' && b.id !== excludeBlockId
+      ) || null
+    );
+  }
+
+  startBreak(minutes = 15, nextBlock = null) {
+    const mins = Math.max(1, Number(minutes) || 15);
+    this.state.activeBreak = {
+      id: generateId('brk'),
+      minutes: mins,
+      startTime: Date.now(),
+      endTime: Date.now() + mins * 60 * 1000,
+      nextBlockId: nextBlock?.id || '',
+      nextBlockTitle: nextBlock?.title || ''
+    };
+    this.emit();
+    return this.state.activeBreak;
+  }
+
+  clearBreak() {
+    if (!this.state.activeBreak) return;
+    this.state.activeBreak = null;
+    this.emit();
   }
 
   async clearActiveSession() {

@@ -8,6 +8,7 @@ import {
 import { store } from './store.js';
 import { shiftDateKey, getLocalDateKey } from './utils.js';
 import { generateShortFootnote } from './ai-service.js';
+import { checkAlarms, requestNotificationPermission } from './alarms.js';
 import {
   applyTheme,
   getSavedTheme,
@@ -31,6 +32,7 @@ import {
   openGroupGoalModal,
   openShareTemplateModal,
   openCategoryModal,
+  openPostTaskFlowModal,
   openAIModal,
   openSettingsModal,
   closeModal,
@@ -193,14 +195,35 @@ function bindGlobalEvents() {
   });
   document.addEventListener('dayflow:open-settings', handleOpenSettings);
 
-  // Active banner actions
+  // Active banner & break banner actions
+  const finishActiveAndPromptNext = async () => {
+    const finished = store.state.activeSession;
+    await store.stopActiveSession({ markDone: true });
+    showToast('Atividade finalizada e registrada!');
+    const nextBlock = store.getNextPendingBlock(finished?.blockId);
+    openPostTaskFlowModal({
+      finishedTitle: finished?.title || 'Atividade',
+      nextBlock
+    });
+  };
+
   document.getElementById('btn-pause-active')?.addEventListener('click', async () => {
     await store.stopActiveSession({ markDone: false });
     showToast('Atividade pausada e tempo registrado.');
   });
-  document.getElementById('btn-finish-active')?.addEventListener('click', async () => {
-    await store.stopActiveSession({ markDone: true });
-    showToast('Atividade finalizada e registrada!');
+  document.getElementById('btn-finish-active')?.addEventListener('click', finishActiveAndPromptNext);
+
+  document.getElementById('btn-start-from-break')?.addEventListener('click', async () => {
+    const nextId = store.state.activeBreak?.nextBlockId;
+    store.clearBreak();
+    if (nextId) {
+      await store.startBlockSession(nextId);
+      showToast('Próxima atividade iniciada!');
+    }
+  });
+  document.getElementById('btn-cancel-break')?.addEventListener('click', () => {
+    store.clearBreak();
+    showToast('Pausa encerrada.');
   });
 
   // Auth buttons
@@ -427,8 +450,18 @@ function bindGlobalEvents() {
       await store.startBlockSession(id);
       showToast('Cronômetro iniciado!');
     } else if (action === 'finish-active') {
+      const finished = store.state.activeSession;
       await store.stopActiveSession({ markDone: true });
       showToast('Atividade finalizada e registrada!');
+      const nextBlock = store.getNextPendingBlock(finished?.blockId);
+      openPostTaskFlowModal({
+        finishedTitle: finished?.title || 'Atividade',
+        nextBlock
+      });
+    } else if (action === 'enable-notifications') {
+      const perm = await requestNotificationPermission();
+      showToast(perm === 'granted' ? 'Alertas ativados!' : 'Permissão não concedida.');
+      renderCurrentView(store.state);
     } else if (action === 'move-up') {
       await store.moveBlock(id, -1);
     } else if (action === 'move-down') {
@@ -782,7 +815,27 @@ function bindGlobalEvents() {
   });
 
   // Delegated modal events
-  document.getElementById('modal-body')?.addEventListener('click', (e) => {
+  document.getElementById('modal-body')?.addEventListener('click', async (e) => {
+    const flowBtn = e.target.closest('[data-flow-action]');
+    if (flowBtn) {
+      const flowAction = flowBtn.dataset.flowAction;
+      const nextId = flowBtn.dataset.nextId;
+      if (flowAction === 'start-next' && nextId) {
+        closeModal();
+        await store.startBlockSession(nextId);
+        showToast('Próxima atividade iniciada!');
+      } else if (flowAction === 'break') {
+        const mins = Number(flowBtn.dataset.min || 15);
+        const nextBlock = nextId ? store.state.dayBlocks.find((b) => b.id === nextId) : null;
+        store.startBreak(mins, nextBlock);
+        closeModal();
+        showToast(`Pausa de ${mins} min iniciada — alarme ligado!`);
+      } else {
+        closeModal();
+      }
+      return;
+    }
+
     const removeBtn = e.target.closest('[data-action="remove-routine-row"]');
     if (removeBtn) {
       const rows = document.querySelectorAll('.routine-block-row');
@@ -1101,9 +1154,15 @@ function startApp() {
   });
 
   setInterval(() => {
-    if (store.state.activeSession || document.querySelector('[data-live-since]')) {
+    if (store.state.activeSession || store.state.activeBreak || document.querySelector('[data-live-since]')) {
       updateActiveTimerDisplay(store.state);
     }
+    checkAlarms(store.state, showToast, () => {
+      // Keep break banner visible at 00:00 if there's a next block, or clear if none
+      if (!store.state.activeBreak?.nextBlockId) {
+        store.clearBreak();
+      }
+    });
   }, 1000);
 
   subscribeAuth((user, err) => {
