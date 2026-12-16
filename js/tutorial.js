@@ -1,35 +1,69 @@
-import { store } from './store.js';
+import { openGoalModal, openRoutineModal } from './forms.js';
 
 const TOUR_SEEN_KEY = 'dayflow_tour_seen';
 
 const STEPS = [
   {
     view: 'today',
-    title: '1/4 · Crie seu primeiro bloco',
-    body: 'Digite uma atividade no campo "+ Adicionar bloco rápido" acima (ou clique em Preencher exemplo).',
-    autoFillLabel: '✨ Preencher exemplo',
-    autoFill: async () => {
-      await store.createTutorialSampleBlock();
+    title: '1/5 · Criar um bloco',
+    body: 'Digite uma atividade no campo rápido acima e clique em "Add" (ou clique em Preencher exemplo para deixar pronto e só clicar em Add).',
+    autoFillLabel: '✨ Preencher campos',
+    autoFill: () => {
+      const form = document.getElementById('quick-add-inline-form');
+      if (!form) return;
+      const input = form.querySelector('input[name="quickTitle"]');
+      const select = form.querySelector('select[name="quickCategory"]');
+      if (input) {
+        input.value = 'Exemplo: Sessão de Foco';
+        input.focus();
+      }
+      if (select) select.value = 'estudos';
+      form.dataset.tutorial = 'true';
     }
   },
   {
     view: 'today',
-    title: '2/4 · Execute no seu ritmo',
-    body: 'Toque no bloco para expandir detalhes, use ▶ Iniciar para cronometrar, ⏱ para registrar tempo depois ou ○ para check rápido.'
+    title: '2/5 · Executar no dia',
+    body: 'Clique no bloco para expandir, aperte ▶ Iniciar para cronometrar, ⏱ para registrar tempo depois ou ○ para dar check.'
   },
   {
     view: 'goals',
-    title: '3/4 · Metas & Submetas',
-    body: 'Clique em "+ Nova meta" para cadastrar um objetivo ou crie um exemplo para testar o progresso.',
-    autoFillLabel: '✨ Criar meta exemplo',
-    autoFill: async () => {
-      await store.createTutorialSampleGoal();
+    title: '3/5 · Criar uma meta',
+    body: 'Clique em "+ Nova meta" para cadastrar um objetivo com submetas (ou preencha o formulário pronto e clique em Criar meta).',
+    autoFillLabel: '✨ Preencher formulário',
+    autoFill: () => {
+      openGoalModal(null, {
+        title: 'Exemplo: Meta da Semana',
+        category: 'projetos',
+        sprint: 'Sprint Tutorial',
+        notes: 'Quebre metas maiores em submetas práticas.',
+        subtasksText: 'Conhecer o fluxo do dia\nTestar o cronômetro ou registro manual',
+        _isTutorial: true
+      });
+    }
+  },
+  {
+    view: 'routines',
+    title: '4/5 · Criar uma rotina',
+    body: 'Monte modelos reutilizáveis (e vincule a dias da semana ou data específica). Clique em "+ Nova rotina" ou preencha o exemplo e salve.',
+    autoFillLabel: '✨ Preencher formulário',
+    autoFill: () => {
+      openRoutineModal(null, {
+        name: 'Exemplo: Manhã Focada',
+        description: 'Rotina prática para começar o dia',
+        schedule: { type: 'weekdays', days: [1, 3, 5], date: '' },
+        blocks: [
+          { title: 'Sessão de Estudos', category: 'estudos', plannedMinutes: 45 },
+          { title: 'Treino / Saúde', category: 'saude', plannedMinutes: 45 }
+        ],
+        _isTutorial: true
+      });
     }
   },
   {
     view: 'tools',
-    title: '4/4 · Explore as Ferramentas',
-    body: 'Treinos, Editor Visual de Notas, Agenda, Resumo (com Card), Social e IA ficam aqui. Feche este balão para testar tudo com calma — você poderá apagar os exemplos depois!',
+    title: '5/5 · Ferramentas',
+    body: 'Treinos, Notas visuais, Agenda, Resumo (com Card), Social e IA ficam aqui. Feche para explorar à vontade — a barra no topo permite limpar os exemplos depois!',
     isFinal: true
   }
 ];
@@ -98,10 +132,8 @@ function renderStep({ navigateView, onDone }) {
     if (onDone) onDone('closed');
   });
 
-  document.getElementById('tour-autofill')?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
-    await step.autoFill();
-    e.currentTarget.textContent = '✓ Exemplo criado';
+  document.getElementById('tour-autofill')?.addEventListener('click', () => {
+    step.autoFill();
   });
 
   document.getElementById('tour-prev')?.addEventListener('click', () => {

@@ -451,8 +451,19 @@ function bindGlobalEvents() {
       };
       showToast(`Status: ${statusLabels[status] || status}`);
     } else if (action === 'postpone-tomorrow') {
-      const ok = await store.postponeBlockToTomorrow(id);
-      if (ok) showToast('Postergado hoje e agendado para amanhã!');
+      const meta = await store.postponeBlockToTomorrow(id);
+      if (meta) {
+        showToast('Postergado hoje e agendado para amanhã!', {
+          actionLabel: 'Desfazer',
+          onAction: async () => {
+            await store.cancelPostponeBlock(id, meta);
+            showToast('Adiamento cancelado!');
+          }
+        });
+      }
+    } else if (action === 'cancel-postpone') {
+      const ok = await store.cancelPostponeBlock(id);
+      if (ok) showToast('Adiamento cancelado e cópia de amanhã removida!');
     } else if (action === 'apply-due-recurring') {
       const count = await store.applyDueRecurringBlocks();
       if (count > 0) showToast(`${count} bloco(s) recorrente(s) adicionado(s)!`);
@@ -959,8 +970,10 @@ function bindGlobalEvents() {
       const fd = new FormData(e.target);
       const title = String(fd.get('quickTitle') || '').trim();
       const category = String(fd.get('quickCategory') || 'projetos');
+      const isTut = e.target.dataset.tutorial === 'true';
       if (!title) return;
-      await store.addBlock({ title, category, plannedMinutes: 30 });
+      await store.addBlock({ title, category, plannedMinutes: 30, _isTutorial: isTut });
+      e.target.dataset.tutorial = '';
       e.target.reset();
       showToast('Bloco adicionado!');
     } else if (e.target.classList.contains('inline-edit-form')) {
@@ -1236,6 +1249,7 @@ function bindGlobalEvents() {
       showToast('Nota salva!');
     } else if (form.id === 'form-routine') {
       const editId = form.dataset.editId;
+      const isTut = form.dataset.tutorial === 'true';
       const rows = [...form.querySelectorAll('.routine-block-row')];
       const blocks = rows
         .map((row) => ({
@@ -1245,16 +1259,26 @@ function bindGlobalEvents() {
         }))
         .filter((b) => b.title);
 
+      const schedType = String(fd.get('scheduleType') || 'none');
+      const schedule = {
+        type: schedType,
+        days: schedType === 'weekdays' ? fd.getAll('scheduleDays').map(Number) : [],
+        date: schedType === 'date' ? String(fd.get('scheduleDate') || '') : ''
+      };
+
       await store.saveRoutine({
         id: editId || undefined,
         name: String(fd.get('name') || ''),
         description: String(fd.get('description') || ''),
-        blocks
+        schedule,
+        blocks,
+        _isTutorial: isTut
       });
       closeModal();
       showToast('Rotina salva!');
     } else if (form.id === 'form-goal') {
       const editId = form.dataset.editId;
+      const isTut = form.dataset.tutorial === 'true';
       const existing = editId ? store.state.goals.find((g) => g.id === editId) : null;
       const subtasksText = String(fd.get('subtasksText') || '');
       const subtasks = existing
@@ -1287,7 +1311,8 @@ function bindGlobalEvents() {
         targetDate: String(fd.get('targetDate') || ''),
         notes: String(fd.get('notes') || ''),
         recurrence,
-        subtasks
+        subtasks,
+        _isTutorial: existing ? Boolean(existing._isTutorial) : isTut
       });
       closeModal();
       showToast('Meta salva!');

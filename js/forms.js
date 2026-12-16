@@ -162,6 +162,10 @@ function bindInteractiveFormControls() {
         document.getElementById('weekday-picker-wrap')?.classList.toggle('hidden', radio.value !== 'weekdays');
         document.getElementById('interval-picker-wrap')?.classList.toggle('hidden', radio.value !== 'interval');
       }
+      if (radio.name === 'scheduleType') {
+        document.getElementById('routine-weekdays-wrap')?.classList.toggle('hidden', radio.value !== 'weekdays');
+        document.getElementById('routine-date-wrap')?.classList.toggle('hidden', radio.value !== 'date');
+      }
     });
   });
 
@@ -255,10 +259,16 @@ export function openBlockModal(existing = null) {
 
 
 
-export function openRoutineModal(existing = null) {
-  const initialBlocks = existing?.blocks?.length
-    ? existing.blocks
+export function openRoutineModal(existing = null, prefill = null) {
+  const source = existing || prefill;
+  const isTutorialPrefill = Boolean(!existing && prefill?._isTutorial);
+  const initialBlocks = source?.blocks?.length
+    ? source.blocks
     : [{ title: '', category: 'projetos', plannedMinutes: 30 }];
+
+  const schedType = source?.schedule?.type || 'none';
+  const schedDays = new Set(Array.isArray(source?.schedule?.days) ? source.schedule.days.map(Number) : []);
+  const schedDate = source?.schedule?.date || getLocalDateKey();
 
   const renderRow = (b) => `
     <div class="routine-block-row">
@@ -271,16 +281,47 @@ export function openRoutineModal(existing = null) {
 
   openModal(
     existing ? 'Editar Rotina Flexível' : 'Nova Rotina Flexível',
-    `<form id="form-routine" class="modern-form" data-edit-id="${escapeHtml(existing?.id || '')}">
+    `<form id="form-routine" class="modern-form" data-edit-id="${escapeHtml(existing?.id || '')}" data-tutorial="${isTutorialPrefill ? 'true' : ''}">
        <div class="form-section">
          <div class="form-section-title">Identificação</div>
          <div class="form-group">
            <label>Nome da rotina</label>
-           <input class="input" name="name" required placeholder="Ex: Manhã Produtiva, Dia de Treino..." value="${escapeHtml(existing?.name || '')}" />
+           <input class="input" name="name" required placeholder="Ex: Manhã Produtiva, Dia de Treino..." value="${escapeHtml(source?.name || '')}" />
          </div>
          <div class="form-group" style="margin-bottom:0">
            <label>Quando usar (opcional)</label>
-           <input class="input" name="description" placeholder="Para dias em que acordo cedo ou com mais foco..." value="${escapeHtml(existing?.description || '')}" />
+           <input class="input" name="description" placeholder="Para dias em que acordo cedo ou com mais foco..." value="${escapeHtml(source?.description || '')}" />
+         </div>
+       </div>
+
+       <div class="form-section">
+         <div class="form-section-title">Vincular a dia da semana ou data (opcional)</div>
+         <div class="chip-grid" data-chip-group="scheduleType">
+           <label class="choice-chip ${schedType === 'none' ? 'selected' : ''}">
+             <input type="radio" name="scheduleType" value="none" ${schedType === 'none' ? 'checked' : ''} />
+             <span>Livre</span>
+           </label>
+           <label class="choice-chip ${schedType === 'weekdays' ? 'selected' : ''}">
+             <input type="radio" name="scheduleType" value="weekdays" ${schedType === 'weekdays' ? 'checked' : ''} />
+             <span>↻ Dias da semana</span>
+           </label>
+           <label class="choice-chip ${schedType === 'date' ? 'selected' : ''}">
+             <input type="radio" name="scheduleType" value="date" ${schedType === 'date' ? 'checked' : ''} />
+             <span>📅 Data específica</span>
+           </label>
+         </div>
+         <div id="routine-weekdays-wrap" class="weekday-picker ${schedType === 'weekdays' ? '' : 'hidden'}">
+           ${WEEKDAYS.map(
+             (w) => `
+               <label class="weekday-chip">
+                 <input type="checkbox" name="scheduleDays" value="${w.id}" ${schedDays.has(w.id) ? 'checked' : ''} />
+                 <span>${w.short}</span>
+               </label>
+             `
+           ).join('')}
+         </div>
+         <div id="routine-date-wrap" class="${schedType === 'date' ? '' : 'hidden'}" style="margin-top:8px">
+           <input class="input" type="date" name="scheduleDate" value="${escapeHtml(schedDate)}" style="max-width:190px" />
          </div>
        </div>
 
@@ -296,22 +337,25 @@ export function openRoutineModal(existing = null) {
      </form>`
   );
 
+  bindInteractiveFormControls();
   document.getElementById('btn-add-routine-row')?.addEventListener('click', () => {
     const container = document.getElementById('routine-rows');
     container?.insertAdjacentHTML('beforeend', renderRow({ title: '', category: 'outros', plannedMinutes: 30 }));
   });
 }
 
-export function openGoalModal(existing = null) {
+export function openGoalModal(existing = null, prefill = null) {
+  const source = existing || prefill;
+  const isTutorialPrefill = Boolean(!existing && prefill?._isTutorial);
   openModal(
     existing ? 'Editar Meta / Sprint' : 'Nova Meta / Sprint',
-    `<form id="form-goal" class="modern-form" data-edit-id="${escapeHtml(existing?.id || '')}">
+    `<form id="form-goal" class="modern-form" data-edit-id="${escapeHtml(existing?.id || '')}" data-tutorial="${isTutorialPrefill ? 'true' : ''}">
        <div class="form-section">
          <div class="form-section-title">Objetivo principal</div>
          <div class="form-group" style="margin-bottom:10px">
-           <input class="input input-lg" name="title" required placeholder="Ex: Lançar MVP do Dayflow, Ler 2 livros..." value="${escapeHtml(existing?.title || '')}" />
+           <input class="input input-lg" name="title" required placeholder="Ex: Lançar MVP do Dayflow, Ler 2 livros..." value="${escapeHtml(source?.title || '')}" />
          </div>
-         ${renderCategoryChips(existing?.category || 'projetos')}
+         ${renderCategoryChips(source?.category || 'projetos')}
        </div>
 
        <div class="form-section">
@@ -319,28 +363,28 @@ export function openGoalModal(existing = null) {
          <div class="input-row">
            <div class="form-group" style="margin-bottom:0">
              <label>Sprint (opcional)</label>
-             <input class="input" name="sprint" placeholder="Ex: Sprint 1 - Férias" value="${escapeHtml(existing?.sprint || '')}" />
+             <input class="input" name="sprint" placeholder="Ex: Sprint 1 - Férias" value="${escapeHtml(source?.sprint || '')}" />
            </div>
            <div class="form-group" style="margin-bottom:0">
              <label>Prazo alvo (opcional)</label>
-             <input class="input" type="date" name="targetDate" value="${escapeHtml(existing?.targetDate || '')}" />
+             <input class="input" type="date" name="targetDate" value="${escapeHtml(source?.targetDate || '')}" />
            </div>
          </div>
        </div>
 
-       ${renderRecurrenceFields(existing?.recurrence)}
+       ${renderRecurrenceFields(source?.recurrence)}
 
        <div class="form-section">
          <div class="form-section-title">Notas & Submetas</div>
          <div class="form-group">
            <label>Nota / referência curta (opcional)</label>
-           <textarea class="textarea" name="notes" rows="2" placeholder="Detalhes ou critério de conclusão...">${escapeHtml(existing?.notes || '')}</textarea>
+           <textarea class="textarea" name="notes" rows="2" placeholder="Detalhes ou critério de conclusão...">${escapeHtml(source?.notes || '')}</textarea>
          </div>
          ${
            !existing
              ? `<div class="form-group" style="margin-bottom:0">
                   <label>Objetivos menores iniciais (1 por linha, opcional)</label>
-                  <textarea class="textarea" name="subtasksText" rows="3" placeholder="Definir escopo&#10;Executar parte 1&#10;Revisar resultado"></textarea>
+                  <textarea class="textarea" name="subtasksText" rows="3" placeholder="Definir escopo&#10;Executar parte 1&#10;Revisar resultado">${escapeHtml(prefill?.subtasksText || '')}</textarea>
                 </div>`
              : ''
          }

@@ -439,6 +439,22 @@ function renderTodayView(state) {
          </div>`
       : '';
 
+  const scheduledRoutines = store.getScheduledRoutinesForDate(state.selectedDate);
+  const scheduledRoutinesHtml =
+    scheduledRoutines.length > 0
+      ? `<div class="recurring-banner" style="background:var(--success-soft);border-color:rgba(16,185,129,0.3)">
+           <span>📅 Rotina vinculada a ${escapeHtml(formatDateLabel(state.selectedDate))}: <strong>${escapeHtml(scheduledRoutines.map((r) => r.name).join(', '))}</strong></span>
+           <div style="display:flex;gap:6px;flex-wrap:wrap">
+             ${scheduledRoutines
+               .map(
+                 (r) =>
+                   `<button class="btn btn-primary btn-sm" data-action="apply-routine" data-id="${escapeHtml(r.id)}">+ Aplicar ${escapeHtml(r.name)}</button>`
+               )
+               .join('')}
+           </div>
+         </div>`
+      : '';
+
   const quickInlineHtml = `
     <form id="quick-add-inline-form" class="quick-add-form">
       <input class="input" name="quickTitle" placeholder="+ Adicionar bloco rápido (Enter)..." autocomplete="off" required />
@@ -641,7 +657,11 @@ function renderTodayView(state) {
                               <div style="display:flex;gap:6px;flex-wrap:wrap">
                                 <button class="icon-btn icon-btn-sm" data-action="move-up" data-id="${escapeHtml(b.id)}" ${realIdx === 0 ? 'disabled' : ''} title="Mover para cima">↑</button>
                                 <button class="icon-btn icon-btn-sm" data-action="move-down" data-id="${escapeHtml(b.id)}" ${realIdx === blocks.length - 1 ? 'disabled' : ''} title="Mover para baixo">↓</button>
-                                <button class="btn btn-ghost btn-sm" data-action="postpone-tomorrow" data-id="${escapeHtml(b.id)}" title="Marcar postergado hoje e agendar amanhã">↷ Amanhã</button>
+                                ${
+                                  isPostponed
+                                    ? `<button class="btn btn-ghost btn-sm" data-action="cancel-postpone" data-id="${escapeHtml(b.id)}" title="Cancelar adiamento e remover cópia de amanhã">↩ Cancelar adiamento</button>`
+                                    : `<button class="btn btn-ghost btn-sm" data-action="postpone-tomorrow" data-id="${escapeHtml(b.id)}" title="Marcar postergado hoje e agendar amanhã">↷ Amanhã</button>`
+                                }
                                 <button class="btn btn-ghost btn-sm" data-action="duplicate-block" data-id="${escapeHtml(b.id)}" title="Duplicar bloco">⧉</button>
                               </div>
                               <div style="display:flex;gap:6px">
@@ -695,6 +715,7 @@ function renderTodayView(state) {
     </div>
     ${summaryBarHtml}
     ${recurringBannerHtml}
+    ${scheduledRoutinesHtml}
     <div class="grid-today">
       <div>
         ${renderSearchBar('today', 'Buscar blocos, notas ou números...')}
@@ -861,11 +882,18 @@ function renderRoutinesView(state) {
            ${filteredRoutines
              .map((r) => {
                const totalMin = (r.blocks || []).reduce((s, b) => s + (Number(b.plannedMinutes) || 0), 0);
+               const schedBadge =
+                 r.schedule?.type === 'date' && r.schedule?.date
+                   ? `<span class="cat-pill" style="background:var(--primary-soft);color:var(--primary)">📅 ${escapeHtml(r.schedule.date)}</span>`
+                   : r.schedule?.type === 'weekdays'
+                     ? `<span class="cat-pill" style="background:var(--primary-soft);color:var(--primary)">${escapeHtml(formatRecurrenceLabel(r.schedule))}</span>`
+                     : '';
                return `
                  <div class="card">
                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
                      <div>
                        <h3 class="card-title">${escapeHtml(r.name)}</h3>
+                       ${schedBadge ? `<div style="margin-bottom:6px">${schedBadge}</div>` : ''}
                        ${r.description ? `<p class="muted" style="font-size:0.82rem;margin:0 0 8px">${escapeHtml(r.description)}</p>` : ''}
                      </div>
                      <span class="muted" style="font-size:0.78rem">${(r.blocks || []).length} blocos · ${totalMin}m</span>
@@ -1215,6 +1243,7 @@ function renderAgendaTool(state) {
   }
 
   const selRecurring = state.recurringBlocks.filter((r) => matchesRecurrence(r.recurrence, agendaSelectedDate));
+  const selRoutines = store.getScheduledRoutinesForDate(agendaSelectedDate);
   const selGoals = state.goals.filter((g) => matchesRecurrence(g.recurrence, agendaSelectedDate));
   const selLogs = state.timeLogs.filter((l) => l.date === agendaSelectedDate);
 
@@ -1260,6 +1289,15 @@ function renderAgendaTool(state) {
                   .join('')
           }
         </div>
+
+        ${
+          selRoutines.length > 0
+            ? `<div style="margin-bottom:12px">
+                 <div class="form-section-title">Rotinas vinculadas (${selRoutines.length})</div>
+                 ${selRoutines.map((r) => `<div style="font-size:0.84rem;padding:4px 0">↻ <strong>${escapeHtml(r.name)}</strong> (${(r.blocks || []).length} blocos)</div>`).join('')}
+               </div>`
+            : ''
+        }
 
         ${
           selGoals.length > 0

@@ -510,7 +510,8 @@ class DayflowStore {
       exerciseProgress: {},
       notes: (notes || '').trim(),
       aiFootnote: (aiFootnote || '').trim(),
-      recurringId: savedRecurringId
+      recurringId: savedRecurringId,
+      _isTutorial: Boolean(arguments[0]?._isTutorial)
     };
     await this.saveDayBlocks([...current, newBlock], dateKey);
     return newBlock;
@@ -582,22 +583,26 @@ class DayflowStore {
 
   async postponeBlockToTomorrow(blockId) {
     const block = this.state.dayBlocks.find((b) => b.id === blockId);
-    if (!block) return false;
+    if (!block) return null;
 
     if (this.state.activeSession?.blockId === blockId) {
       await this.stopActiveSession({ markDone: false });
     }
 
-    const tomorrowKey = shiftDateKey(this.state.selectedDate, 1);
+    const fromDateKey = this.state.selectedDate;
+    const prevStatus = block.status || 'pending';
+    const tomorrowKey = shiftDateKey(fromDateKey, 1);
     const targetBlocks = await this.getDayBlocks(tomorrowKey);
-    const alreadyExists = targetBlocks.some(
+    const existingTomorrow = targetBlocks.find(
       (b) => b.title.trim().toLowerCase() === block.title.trim().toLowerCase()
     );
 
-    if (!alreadyExists) {
+    let addedBlockId = existingTomorrow?.id || '';
+    if (!existingTomorrow) {
+      addedBlockId = generateId('blk');
       const nextCopy = {
         ...block,
-        id: generateId('blk'),
+        id: addedBlockId,
         status: 'pending',
         wasPostponed: true,
         order: targetBlocks.length
@@ -605,7 +610,45 @@ class DayflowStore {
       await this.saveDayBlocks([...targetBlocks, nextCopy], tomorrowKey);
     }
 
-    await this.updateBlock(blockId, { status: 'postponed' }, this.state.selectedDate);
+    await this.updateBlock(
+      blockId,
+      {
+        status: 'postponed',
+        postponedToDate: tomorrowKey,
+        postponedCopyId: addedBlockId
+      },
+      fromDateKey
+    );
+    return { fromDateKey, tomorrowKey, addedBlockId, prevStatus };
+  }
+
+  async cancelPostponeBlock(blockId, meta = null) {
+    const fromDateKey = meta?.fromDateKey || this.state.selectedDate;
+    const currentBlocks = await this.getDayBlocks(fromDateKey);
+    const block = currentBlocks.find((b) => b.id === blockId);
+    if (!block) return false;
+
+    const tomorrowKey = meta?.tomorrowKey || block.postponedToDate || shiftDateKey(fromDateKey, 1);
+    const copyId = meta?.addedBlockId || block.postponedCopyId || '';
+    const restoreStatus = meta?.prevStatus || 'pending';
+
+    if (tomorrowKey && copyId) {
+      const targetBlocks = await this.getDayBlocks(tomorrowKey);
+      const filtered = targetBlocks.filter((b) => b.id !== copyId);
+      if (filtered.length !== targetBlocks.length) {
+        await this.saveDayBlocks(filtered, tomorrowKey);
+      }
+    }
+
+    await this.updateBlock(
+      blockId,
+      {
+        status: restoreStatus,
+        postponedToDate: '',
+        postponedCopyId: ''
+      },
+      fromDateKey
+    );
     return true;
   }
 
@@ -879,16 +922,33 @@ class DayflowStore {
     const db = getDb();
     if (!db || !this.uid) return;
     const id = routine.id || generateId('rtn');
+    const sched = routine.schedule || { type: 'none', days: [], date: '' };
     await setDoc(doc(db, 'users', this.uid, 'routines', id), {
       id,
       name: routine.name.trim(),
       description: (routine.description || '').trim(),
+      schedule: {
+        type: sched.type || 'none',
+        days: Array.isArray(sched.days) ? sched.days.map(Number) : [],
+        date: String(sched.date || '').trim()
+      },
       blocks: (routine.blocks || []).map((b) => ({
         title: String(b.title || '').trim(),
         category: sanitizeCategory(b.category),
         plannedMinutes: Number(b.plannedMinutes) || 30
       })).filter((b) => b.title),
+      _isTutorial: Boolean(routine._isTutorial),
       updatedAt: Date.now()
+    });
+  }
+
+  getScheduledRoutinesForDate(dateKey = this.state.selectedDate) {
+    return this.state.routines.filter((r) => {
+      const s = r.schedule;
+      if (!s || s.type === 'none') return false;
+      if (s.type === 'date') return s.date === dateKey;
+      if (s.type === 'weekdays') return matchesRecurrence({ type: 'weekdays', days: s.days }, dateKey);
+      return false;
     });
   }
 
@@ -984,6 +1044,7 @@ class DayflowStore {
         title: String(st.title || '').trim(),
         done: Boolean(st.done)
       })).filter((st) => st.title),
+      _isTutorial: Boolean(goal._isTutorial),
       createdAt: goal.createdAt || Date.now(),
       updatedAt: Date.now()
     });
@@ -1427,6 +1488,11 @@ class DayflowStore {
       const copy = { ...g };
       delete copy._isTutorial;
       await this.saveGoal(copy);
+    }
+    for (const r of this.state.routines.filter((x) => x._isTutorial)) {
+      const copy = { ...r };
+      delete copy._isTutorial;
+      await this.saveRoutine(copy);
     }
   }
 
