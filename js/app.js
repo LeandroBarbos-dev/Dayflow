@@ -1,5 +1,6 @@
 import {
   initFirebase,
+  checkRedirectAuthError,
   isUidLocked,
   subscribeAuth,
   signInWithGoogle,
@@ -227,12 +228,28 @@ function bindGlobalEvents() {
   });
 
   // Auth buttons
-  document.getElementById('btn-google-login')?.addEventListener('click', async () => {
+  document.getElementById('btn-google-login')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     showAuthError('');
+    btn.disabled = true;
+    const origHtml = btn.innerHTML;
+    btn.textContent = 'Conectando com Google...';
     try {
       await signInWithGoogle();
     } catch (err) {
-      showAuthError(err?.message || 'Erro ao autenticar com Google.');
+      const code = err?.code || '';
+      let msg = err?.message || 'Erro ao autenticar com Google.';
+      if (code === 'auth/unauthorized-domain') {
+        msg = `Domínio "${window.location.hostname}" não autorizado no Firebase Auth. Adicione em Authentication > Settings > Authorized domains.`;
+      } else if (code === 'auth/operation-not-allowed') {
+        msg = 'Login com Google não está ativado no Firebase Console (Authentication > Sign-in method).';
+      } else if (code === 'auth/popup-closed-by-user') {
+        msg = 'Janela de login fechada antes de concluir.';
+      }
+      showAuthError(msg);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
     }
   });
 
@@ -1148,6 +1165,12 @@ function startApp() {
     if (loginBtn) loginBtn.disabled = true;
     return;
   }
+
+  checkRedirectAuthError().then((redirectErr) => {
+    if (redirectErr) {
+      showAuthError(redirectErr.message || 'Erro no retorno do login Google.');
+    }
+  });
 
   store.subscribe((state) => {
     renderCurrentView(state);

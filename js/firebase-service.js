@@ -4,10 +4,12 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
+  getRedirectResult,
   signOut as fbSignOut,
   onAuthStateChanged
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
+  getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager
@@ -53,15 +55,35 @@ export function initFirebase() {
   if (!app) {
     app = initializeApp(firebaseConfig);
     auth = getAuth(app);
-    db = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager()
-      })
-    });
-    ai = getAI(app, { backend: new GoogleAIBackend() });
+    try {
+      db = initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager()
+        })
+      });
+    } catch (err) {
+      console.warn('Persistent cache unavailable, falling back to default Firestore:', err);
+      db = getFirestore(app);
+    }
+    try {
+      ai = getAI(app, { backend: new GoogleAIBackend() });
+    } catch (err) {
+      console.warn('Firebase AI Logic init warning:', err);
+      ai = null;
+    }
   }
 
   return { configured: true, app, auth, db, ai };
+}
+
+export async function checkRedirectAuthError() {
+  if (!auth) return null;
+  try {
+    await getRedirectResult(auth);
+    return null;
+  } catch (err) {
+    return err;
+  }
 }
 
 export function getDb() {
