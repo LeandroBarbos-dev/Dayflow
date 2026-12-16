@@ -146,6 +146,7 @@
         </div>
         <div class="active-banner-actions">
           <span id="active-timer" class="active-timer">00:00:00</span>
+          <button id="btn-focus-mode" class="btn btn-ghost btn-sm" title="Abrir Modo Foco sem distrações">⛶ Foco</button>
           <button id="btn-pause-active" class="btn btn-ghost btn-sm">Pausar</button>
           <button id="btn-finish-active" class="btn btn-success btn-sm">Finalizar</button>
         </div>
@@ -202,6 +203,9 @@
       <div id="modal-body" class="modal-body"></div>
     </div>
   </div>
+
+  <!-- Full-Screen Focus Mode Overlay -->
+  <div id="focus-overlay" class="focus-overlay hidden" role="dialog" aria-modal="true"></div>
 
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

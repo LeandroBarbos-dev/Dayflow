@@ -7,9 +7,19 @@ import {
   signOutUser
 } from './firebase-service.js';
 import { store } from './store.js';
-import { shiftDateKey, getLocalDateKey } from './utils.js';
+import {
+  shiftDateKey,
+  getLocalDateKey,
+  formatDateLabel,
+  getCategoryMeta,
+  sanitizeRichHtml,
+  stripHtmlToText
+} from './utils.js';
 import { generateShortFootnote } from './ai-service.js';
 import { checkAlarms, requestNotificationPermission, unlockAudio } from './alarms.js';
+import { calculateDailyScore, calculateStreak } from './gamification.js';
+import { buildSummaryText, shareOrDownloadCard } from './share-card.js';
+import { startTutorial } from './tutorial.js';
 import {
   applyTheme,
   getSavedTheme,
@@ -34,6 +44,7 @@ import {
   openShareTemplateModal,
   openCategoryModal,
   openPostTaskFlowModal,
+  openAutoRecurringPromptModal,
   openAIModal,
   openSettingsModal,
   closeModal,
@@ -43,9 +54,13 @@ import {
   setGroupRankRange,
   setActiveNoteEditorId,
   getActiveNoteEditorId,
-  setNoteEditorMode,
   setInlineEditBlockId,
   setInsightsRange,
+  getInsightsContext,
+  shiftAgendaMonth,
+  setAgendaSelectedDate,
+  openFocusMode,
+  closeFocusMode,
   createSubtaskFromInput
 } from './ui.js';
 
@@ -57,14 +72,21 @@ async function saveCurrentNoteFromEditor({ silent = false } = {}) {
   if (!card) return null;
   const titleEl = document.getElementById('note-editor-title');
   const catEl = document.getElementById('note-editor-category');
-  const contentEl = document.getElementById('note-editor-content');
+  const wysiwygEl = document.getElementById('note-editor-wysiwyg');
   const statusEl = document.getElementById('note-editor-status');
 
   const currentId = card.dataset.noteId;
   const existing = currentId && currentId !== 'new' ? store.state.notes.find((n) => n.id === currentId) : null;
 
   const title = String(titleEl?.value || '').trim();
-  const content = contentEl ? contentEl.value : existing?.content || '';
+  // Sync checkbox checked attributes in DOM before reading innerHTML
+  wysiwygEl?.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+    if (cb.checked) cb.setAttribute('checked', 'checked');
+    else cb.removeAttribute('checked');
+  });
+
+  const contentHtml = wysiwygEl ? sanitizeRichHtml(wysiwygEl.innerHTML) : existing?.contentHtml || '';
+  const content = wysiwygEl ? stripHtmlToText(contentHtml) : existing?.content || '';
   const category = String(catEl?.value || existing?.category || 'outros');
 
   if (!title && !content.trim()) {
@@ -78,7 +100,8 @@ async function saveCurrentNoteFromEditor({ silent = false } = {}) {
     aiFootnote: existing?.aiFootnote || '',
     title: title || 'Sem título',
     category,
-    content
+    content,
+    contentHtml
   });
 
   if (saved?.id) {
@@ -91,52 +114,83 @@ async function saveCurrentNoteFromEditor({ silent = false } = {}) {
   return saved;
 }
 
-function applyMarkdownFormat(fmt) {
-  const ta = document.getElementById('note-editor-content');
-  if (!ta) return;
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const val = ta.value;
-  const selected = val.slice(start, end);
+function applyRichCommand(cmd) {
+  const editor = document.getElementById('note-editor-wysiwyg');
+  if (!editor) return;
+  editor.focus();
 
-  let insert = '';
-  let cursorOffset = 0;
-
-  if (fmt === 'bold') {
-    insert = `**${selected || 'texto'}**`;
-    cursorOffset = selected ? insert.length : 2;
-  } else if (fmt === 'italic') {
-    insert = `*${selected || 'texto'}*`;
-    cursorOffset = selected ? insert.length : 1;
-  } else if (fmt === 'code') {
-    insert = `\`${selected || 'código'}\``;
-    cursorOffset = selected ? insert.length : 1;
-  } else if (fmt === 'h2') {
-    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n## ' : '## ';
-    insert = `${prefix}${selected || 'Título'}`;
-    cursorOffset = insert.length;
-  } else if (fmt === 'list') {
-    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n- ' : '- ';
-    insert = `${prefix}${selected || 'Item'}`;
-    cursorOffset = insert.length;
-  } else if (fmt === 'check') {
-    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n- [ ] ' : '- [ ] ';
-    insert = `${prefix}${selected || 'Tarefa'}`;
-    cursorOffset = insert.length;
-  } else if (fmt === 'quote') {
-    const prefix = start > 0 && val[start - 1] !== '\n' ? '\n> ' : '> ';
-    insert = `${prefix}${selected || 'Citação'}`;
-    cursorOffset = insert.length;
-  } else if (fmt === 'hr') {
-    insert = `${start > 0 && val[start - 1] !== '\n' ? '\n' : ''}---\n`;
-    cursorOffset = insert.length;
+  if (cmd === 'bold') {
+    document.execCommand('bold', false);
+  } else if (cmd === 'italic') {
+    document.execCommand('italic', false);
+  } else if (cmd === 'underline') {
+    document.execCommand('underline', false);
+  } else if (cmd === 'ul') {
+    document.execCommand('insertUnorderedList', false);
+  } else if (cmd === 'ol') {
+    document.execCommand('insertOrderedList', false);
+  } else if (cmd === 'h2') {
+    document.execCommand('formatBlock', false, 'h2');
+  } else if (cmd === 'quote') {
+    document.execCommand('formatBlock', false, 'blockquote');
+  } else if (cmd === 'hr') {
+    document.execCommand('insertHorizontalRule', false);
+  } else if (cmd === 'check') {
+    document.execCommand(
+      'insertHTML',
+      false,
+      '<div class="wysiwyg-check-row"><input type="checkbox" /> <span>Item da lista</span></div><div><br></div>'
+    );
   }
 
-  ta.value = val.slice(0, start) + insert + val.slice(end);
-  ta.focus();
-  const nextPos = start + cursorOffset;
-  ta.setSelectionRange(nextPos, nextPos);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function getInsightsSummaryParams() {
+  const { range, dateKey } = getInsightsContext();
+  const todayKey = getLocalDateKey();
+  const extraCats = store.getExtraCategories();
+  const logs =
+    range === '7d'
+      ? store.state.timeLogs.filter((l) => (l.startTime || 0) >= Date.now() - 7 * 86400000)
+      : range === 'all'
+        ? store.state.timeLogs
+        : store.state.timeLogs.filter((l) => l.date === dateKey);
+
+  const totalSeconds = logs.reduce((s, l) => s + (l.durationSeconds || 0), 0);
+  const byCat = {};
+  for (const l of logs) {
+    byCat[l.category] = (byCat[l.category] || 0) + (l.durationSeconds || 0);
+  }
+  const topCategories = Object.entries(byCat)
+    .sort((a, b) => b[1] - a[1])
+    .map(([id, seconds]) => {
+      const m = getCategoryMeta(id, extraCats);
+      return { id, label: m.label, color: m.color, seconds };
+    });
+
+  const blocks = await store.getDayBlocks(dateKey);
+  const activeScope = blocks.filter((b) => b.status !== 'cancelled');
+  const score = calculateDailyScore(blocks, store.state.timeLogs, dateKey, extraCats);
+  const streak = calculateStreak(store.state.timeLogs, todayKey);
+  const dateLabel =
+    range === '7d'
+      ? 'Últimos 7 dias'
+      : range === 'all'
+        ? 'Todo o período'
+        : formatDateLabel(dateKey);
+
+  return {
+    userName: store.state.profile?.displayName || currentUser?.displayName || 'Dayflow',
+    dateKey,
+    dateLabel,
+    totalSeconds,
+    doneCount: score.completedCount,
+    totalCount: activeScope.length,
+    points: score.totalPoints,
+    streak,
+    topCategories
+  };
 }
 
 function registerServiceWorker() {
@@ -207,6 +261,40 @@ function bindGlobalEvents() {
       nextBlock
     });
   };
+
+  document.getElementById('btn-focus-mode')?.addEventListener('click', () => {
+    openFocusMode();
+  });
+
+  document.getElementById('focus-overlay')?.addEventListener('click', async (e) => {
+    if (e.target.closest('#btn-close-focus')) {
+      closeFocusMode();
+    } else if (e.target.closest('#btn-focus-pause')) {
+      closeFocusMode();
+      await store.stopActiveSession({ markDone: false });
+      showToast('Atividade pausada e tempo registrado.');
+    } else if (e.target.closest('#btn-focus-finish')) {
+      closeFocusMode();
+      await finishActiveAndPromptNext();
+    }
+  });
+
+  document.getElementById('focus-overlay')?.addEventListener('change', async (e) => {
+    if (e.target.dataset.action === 'toggle-block-ex') {
+      await store.toggleBlockExercise(e.target.dataset.blockId, e.target.dataset.exId);
+    }
+  });
+
+  const launchTour = () => {
+    startTutorial({
+      navigateView: setCurrentView,
+      onDone: (res) => {
+        if (res === 'cleaned') showToast('Itens do tutorial removidos! Seu histórico está limpo.');
+        else if (res === 'kept') showToast('Tutorial concluído!');
+      }
+    });
+  };
+  document.addEventListener('dayflow:start-tutorial', launchTour);
 
   document.getElementById('btn-pause-active')?.addEventListener('click', async () => {
     await store.stopActiveSession({ markDone: false });
@@ -305,6 +393,44 @@ function bindGlobalEvents() {
     } else if (action === 'apply-due-recurring') {
       const count = await store.applyDueRecurringBlocks();
       if (count > 0) showToast(`${count} bloco(s) recorrente(s) adicionado(s)!`);
+      if (!store.state.preferences.recurringPromptSeen && !store.state.preferences.autoApplyRecurring) {
+        openAutoRecurringPromptModal();
+      }
+    } else if (action === 'start-tutorial') {
+      document.dispatchEvent(new CustomEvent('dayflow:start-tutorial'));
+    } else if (action === 'quick-edit-load') {
+      const wId = target.dataset.workoutId;
+      const exId = target.dataset.exId;
+      const cur = target.dataset.currentLoad || '';
+      const next = window.prompt('Nova carga / observação (ex: 65kg):', cur);
+      if (next !== null) {
+        await store.updateWorkoutExerciseLoad(wId, exId, next);
+        showToast('Carga atualizada na ficha!');
+      }
+    } else if (action === 'agenda-prev-month') {
+      shiftAgendaMonth(-1);
+      renderCurrentView(store.state);
+    } else if (action === 'agenda-next-month') {
+      shiftAgendaMonth(1);
+      renderCurrentView(store.state);
+    } else if (action === 'select-agenda-date') {
+      setAgendaSelectedDate(target.dataset.date);
+      renderCurrentView(store.state);
+    } else if (action === 'jump-to-date') {
+      store.setDate(target.dataset.date);
+      setCurrentView('today');
+    } else if (action === 'share-summary-card') {
+      try {
+        const params = await getInsightsSummaryParams();
+        await shareOrDownloadCard(params, showToast);
+      } catch (err) {
+        showToast(err?.message || 'Erro ao gerar card.', { isError: true });
+      }
+    } else if (action === 'copy-summary-text') {
+      const params = await getInsightsSummaryParams();
+      const text = buildSummaryText(params);
+      await navigator.clipboard.writeText(text).catch(() => {});
+      showToast('Resumo copiado!');
     } else if (action === 'delete-recurring') {
       await store.deleteRecurringBlock(id);
       showToast('Recorrência removida.');
@@ -385,6 +511,7 @@ function bindGlobalEvents() {
       const workout = store.state.workouts.find((w) => w.id === id);
       if (workout) openWorkoutModal(workout);
     } else if (action === 'delete-workout') {
+      if (!window.confirm('Excluir esta ficha de treino?')) return;
       await store.deleteWorkout(id);
       showToast('Ficha de treino excluída.');
     } else if (action === 'add-workout-to-day') {
@@ -396,13 +523,11 @@ function bindGlobalEvents() {
       if (added) showToast(`Treino "${added.title}" adicionado ao dia!`);
     } else if (action === 'open-add-note') {
       setActiveNoteEditorId('new');
-      setNoteEditorMode('write');
       renderCurrentView(store.state);
       document.getElementById('note-editor-title')?.focus();
     } else if (action === 'open-note-editor') {
       if (e.target.closest('button[data-action="ai-footnote-note"], button[data-action="delete-note"]')) return;
       setActiveNoteEditorId(id);
-      setNoteEditorMode('write');
       renderCurrentView(store.state);
     } else if (action === 'close-note-editor') {
       if (noteAutoSaveTimer) {
@@ -411,14 +536,6 @@ function bindGlobalEvents() {
       }
       await saveCurrentNoteFromEditor({ silent: true });
       setActiveNoteEditorId(null);
-      renderCurrentView(store.state);
-    } else if (action === 'set-note-mode') {
-      if (noteAutoSaveTimer) {
-        clearTimeout(noteAutoSaveTimer);
-        noteAutoSaveTimer = null;
-      }
-      await saveCurrentNoteFromEditor({ silent: true });
-      setNoteEditorMode(target.dataset.mode);
       renderCurrentView(store.state);
     } else if (action === 'save-note-editor') {
       if (noteAutoSaveTimer) {
@@ -430,6 +547,7 @@ function bindGlobalEvents() {
       const note = store.state.notes.find((n) => n.id === id);
       if (note) openNoteModal(note);
     } else if (action === 'delete-note') {
+      if (!window.confirm('Excluir esta nota?')) return;
       if (getActiveNoteEditorId() === id) {
         setActiveNoteEditorId(null);
       }
@@ -496,8 +614,12 @@ function bindGlobalEvents() {
       const block = store.state.dayBlocks.find((b) => b.id === id);
       if (block) openBlockModal(block);
     } else if (action === 'delete-block') {
-      await store.deleteBlock(id);
-      showToast('Bloco removido.');
+      const dateKey = store.state.selectedDate;
+      const removed = await store.deleteBlock(id);
+      showToast('Bloco removido.', {
+        actionLabel: removed ? 'Desfazer' : '',
+        onAction: removed ? () => store.restoreBlock(removed, dateKey) : null
+      });
     } else if (action === 'apply-routine') {
       const added = await store.applyRoutineToDay(id);
       if (added) showToast(`Rotina aplicada (+${added} blocos)!`);
@@ -511,6 +633,7 @@ function bindGlobalEvents() {
       const routine = store.state.routines.find((r) => r.id === id);
       if (routine) openRoutineModal(routine);
     } else if (action === 'delete-routine') {
+      if (!window.confirm('Excluir esta rotina?')) return;
       await store.deleteRoutine(id);
       showToast('Rotina removida.');
     } else if (action === 'open-add-goal') {
@@ -519,6 +642,7 @@ function bindGlobalEvents() {
       const goal = store.state.goals.find((g) => g.id === id);
       if (goal) openGoalModal(goal);
     } else if (action === 'delete-goal') {
+      if (!window.confirm('Excluir esta meta?')) return;
       await store.deleteGoal(id);
       showToast('Meta removida.');
     } else if (action === 'delete-subtask') {
@@ -529,8 +653,11 @@ function bindGlobalEvents() {
       const log = store.state.timeLogs.find((l) => l.id === id);
       if (log) openManualLogModal(log);
     } else if (action === 'delete-log') {
-      await store.deleteTimeLog(id);
-      showToast('Registro excluído.');
+      const removed = await store.deleteTimeLog(id);
+      showToast('Registro excluído.', {
+        actionLabel: removed ? 'Desfazer' : '',
+        onAction: removed ? () => store.restoreTimeLog(removed) : null
+      });
     } else if (action === 'set-range') {
       setInsightsRange(target.dataset.range);
       renderCurrentView(store.state);
@@ -549,6 +676,7 @@ function bindGlobalEvents() {
     } else if (action === 'open-create-group') {
       openGroupModal();
     } else if (action === 'leave-group') {
+      if (!window.confirm('Sair deste grupo?')) return;
       await store.leaveGroup(id);
       store.clearDetailSubscriptions();
       setActiveSocialDetail(null);
@@ -643,11 +771,11 @@ function bindGlobalEvents() {
     }
   });
 
-  // Note editor formatting toolbar clicks
+  // Note editor WYSIWYG formatting toolbar clicks
   document.getElementById('view-container')?.addEventListener('click', (e) => {
-    const fmtBtn = e.target.closest('[data-md-fmt]');
-    if (fmtBtn) {
-      applyMarkdownFormat(fmtBtn.dataset.mdFmt);
+    const richBtn = e.target.closest('[data-rich-cmd]');
+    if (richBtn) {
+      applyRichCommand(richBtn.dataset.richCmd);
     }
   });
 
@@ -661,25 +789,20 @@ function bindGlobalEvents() {
     } else if (target.dataset.action === 'toggle-share-titles') {
       await store.setShareTitles(target.checked);
       showToast(target.checked ? 'Títulos compartilhados no Social.' : 'Modo privado: apenas números compartilhados.');
+    } else if (target.id === 'insights-date-picker' && target.value) {
+      setInsightsRange('date', target.value);
+      renderCurrentView(store.state);
     } else if (target.id === 'note-editor-category') {
       await saveCurrentNoteFromEditor({ silent: true });
-    } else if (target.dataset.mdCheckLine !== undefined) {
-      const lineIdx = Number(target.dataset.mdCheckLine);
-      const noteId = getActiveNoteEditorId();
-      const note = noteId && noteId !== 'new' ? store.state.notes.find((n) => n.id === noteId) : null;
-      if (note) {
-        const lines = String(note.content || '').split(/\r?\n/);
-        if (lines[lineIdx] !== undefined) {
-          lines[lineIdx] = target.checked
-            ? lines[lineIdx].replace(/^(\s*[-*]\s+)\[ \]/, '$1[x]')
-            : lines[lineIdx].replace(/^(\s*[-*]\s+)\[[xX]\]/, '$1[ ]');
-          await store.saveNote({ ...note, content: lines.join('\n') });
-        }
-      }
+    } else if (target.closest('#note-editor-wysiwyg') && target.type === 'checkbox') {
+      if (noteAutoSaveTimer) clearTimeout(noteAutoSaveTimer);
+      noteAutoSaveTimer = setTimeout(() => {
+        saveCurrentNoteFromEditor({ silent: true });
+      }, 450);
     }
   });
 
-  // Live search filtering + Note Editor auto-save
+  // Live search filtering + WYSIWYG Note Editor auto-save
   document.getElementById('view-container')?.addEventListener('input', (e) => {
     const searchInput = e.target.closest('input[data-search-view]');
     if (searchInput) {
@@ -688,12 +811,13 @@ function bindGlobalEvents() {
       return;
     }
 
-    if (e.target.id === 'note-editor-title' || e.target.id === 'note-editor-content') {
-      const content = document.getElementById('note-editor-content')?.value || '';
-      const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+    if (e.target.id === 'note-editor-title' || e.target.closest('#note-editor-wysiwyg')) {
+      const wysiwyg = document.getElementById('note-editor-wysiwyg');
+      const plain = stripHtmlToText(wysiwyg?.innerHTML || '');
+      const words = plain ? plain.split(/\s+/).length : 0;
       const countsEl = document.getElementById('note-editor-counts');
       if (countsEl) {
-        countsEl.textContent = `${words} palavra(s) · ${content.length} caracteres`;
+        countsEl.textContent = `${words} palavra(s) · ${plain.length} caracteres`;
       }
       const statusEl = document.getElementById('note-editor-status');
       if (statusEl) statusEl.textContent = 'Alterações pendentes...';
@@ -853,6 +977,20 @@ function bindGlobalEvents() {
       return;
     }
 
+    const autoRecBtn = e.target.closest('[data-autorec-choice]');
+    if (autoRecBtn) {
+      const choice = autoRecBtn.dataset.autorecChoice;
+      if (choice === 'yes') {
+        await store.setAutoApplyRecurring(true);
+        showToast('Recorrentes automáticos ativados! (Alterável em ⚙ Configurações)');
+      } else {
+        await store.markRecurringPromptSeen();
+        showToast('Ok! Você pode ativar quando quiser em ⚙ Configurações.');
+      }
+      closeModal();
+      return;
+    }
+
     const removeBtn = e.target.closest('[data-action="remove-routine-row"]');
     if (removeBtn) {
       const rows = document.querySelectorAll('.routine-block-row');
@@ -899,7 +1037,12 @@ function bindGlobalEvents() {
       const recDays = fd.getAll('recurrenceDays').map(Number);
       const recurrence =
         recType !== 'none'
-          ? { type: recType, days: recType === 'weekdays' ? recDays : [] }
+          ? {
+              type: recType,
+              days: recType === 'weekdays' ? recDays : [],
+              intervalDays: recType === 'interval' ? Math.max(2, Number(fd.get('intervalDays') || 15)) : 1,
+              startDate: String(fd.get('intervalStartDate') || getLocalDateKey())
+            }
           : null;
 
       const payload = {
@@ -1002,8 +1145,13 @@ function bindGlobalEvents() {
       const recDays = fd.getAll('recurrenceDays').map(Number);
       const recurrence =
         recType !== 'none'
-          ? { type: recType, days: recType === 'weekdays' ? recDays : [] }
-          : { type: 'none', days: [] };
+          ? {
+              type: recType,
+              days: recType === 'weekdays' ? recDays : [],
+              intervalDays: recType === 'interval' ? Math.max(2, Number(fd.get('intervalDays') || 15)) : 1,
+              startDate: String(fd.get('intervalStartDate') || getLocalDateKey())
+            }
+          : { type: 'none', days: [], intervalDays: 1, startDate: '' };
 
       await store.saveGoal({
         id: editId || undefined,

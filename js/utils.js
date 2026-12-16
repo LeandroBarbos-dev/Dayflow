@@ -156,11 +156,25 @@ export function getWeekdayFromDateKey(dateKey) {
   return new Date(y, m - 1, d).getDay();
 }
 
+export function diffDaysDateKey(fromDateKey, toDateKey) {
+  const [y1, m1, d1] = fromDateKey.split('-').map(Number);
+  const [y2, m2, d2] = toDateKey.split('-').map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t2 - t1) / (24 * 60 * 60 * 1000));
+}
+
 export function matchesRecurrence(recurrence, dateKey) {
   if (!recurrence || recurrence.type === 'none') return false;
   if (recurrence.type === 'daily') return true;
   if (recurrence.type === 'weekdays' && Array.isArray(recurrence.days)) {
     return recurrence.days.includes(getWeekdayFromDateKey(dateKey));
+  }
+  if (recurrence.type === 'interval') {
+    const everyDays = Math.max(1, Number(recurrence.intervalDays) || 1);
+    const startKey = recurrence.startDate || dateKey;
+    const diff = diffDaysDateKey(startKey, dateKey);
+    return diff >= 0 && diff % everyDays === 0;
   }
   return false;
 }
@@ -168,6 +182,10 @@ export function matchesRecurrence(recurrence, dateKey) {
 export function formatRecurrenceLabel(recurrence) {
   if (!recurrence || recurrence.type === 'none') return '';
   if (recurrence.type === 'daily') return '↻ Diário';
+  if (recurrence.type === 'interval') {
+    const n = Math.max(1, Number(recurrence.intervalDays) || 1);
+    return n === 1 ? '↻ Diário' : `↻ A cada ${n} dias`;
+  }
   if (recurrence.type === 'weekdays' && Array.isArray(recurrence.days) && recurrence.days.length > 0) {
     const labels = [...recurrence.days]
       .sort((a, b) => a - b)
@@ -279,4 +297,59 @@ export function renderSimpleMarkdown(rawText) {
 
   closeList();
   return out.join('');
+}
+
+/**
+ * Sanitizes rich-text HTML from the WYSIWYG note editor (strips scripts/event handlers).
+ */
+export function sanitizeRichHtml(html) {
+  if (!html) return '';
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(html);
+  }
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
+  const allowedTags = new Set([
+    'DIV', 'P', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE',
+    'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'HR', 'CODE',
+    'SPAN', 'LABEL', 'INPUT'
+  ]);
+
+  const walk = (node) => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === 1) {
+        if (!allowedTags.has(child.tagName)) {
+          const text = doc.createTextNode(child.textContent || '');
+          node.replaceChild(text, child);
+          continue;
+        }
+        for (const attr of [...child.attributes]) {
+          const name = attr.name.toLowerCase();
+          if (child.tagName === 'INPUT' && (name === 'type' || name === 'checked')) {
+            if (name === 'type' && attr.value !== 'checkbox') child.removeAttribute(attr.name);
+            continue;
+          }
+          if (name === 'class' && /^(md-|wysiwyg-)/.test(attr.value)) {
+            continue;
+          }
+          child.removeAttribute(attr.name);
+        }
+        walk(child);
+      }
+    }
+  };
+
+  const root = doc.body.firstChild;
+  if (!root) return '';
+  walk(root);
+  return root.innerHTML;
+}
+
+export function stripHtmlToText(html) {
+  if (!html) return '';
+  if (typeof DOMParser === 'undefined') {
+    return String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dayflow-shell-v20';
+const CACHE_NAME = 'dayflow-shell-v21';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,8 @@ const SHELL_ASSETS = [
   './js/charts.js',
   './js/alarms.js',
   './js/gamification.js',
+  './js/share-card.js',
+  './js/tutorial.js',
   './js/store.js',
   './js/utils.js',
   './js/ai-service.js',

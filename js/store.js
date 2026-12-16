@@ -55,7 +55,9 @@ class DayflowStore {
       activeGroupTemplates: [],
       activeFriendCheers: [],
       preferences: {
-        viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages'
+        viewMode: typeof localStorage !== 'undefined' ? localStorage.getItem('dayflow_view_mode') || 'pages' : 'pages',
+        autoApplyRecurring: false,
+        recurringPromptSeen: false
       },
       fromCache: false,
       online: typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -108,6 +110,16 @@ class DayflowStore {
         this.state.fromCache = snap.metadata.fromCache;
         this.emit();
         this.schedulePublicSync();
+      })
+    );
+
+    // Active break (real-time across PC & phone)
+    const breakRef = doc(db, 'users', uid, 'meta', 'activeBreak');
+    this.unsubscribes.push(
+      onSnapshot(breakRef, (snap) => {
+        const data = snap.exists() ? snap.data() : null;
+        this.state.activeBreak = data;
+        this.emit();
       })
     );
 
@@ -173,20 +185,29 @@ class DayflowStore {
       })
     );
 
-    // User Preferences (e.g. viewMode: pages | scroll)
+    // User Preferences (viewMode, autoApplyRecurring, recurringPromptSeen)
     const prefsRef = doc(db, 'users', uid, 'meta', 'preferences');
     this.unsubscribes.push(
       onSnapshot(prefsRef, (snap) => {
         if (snap.exists()) {
           const data = snap.data();
           const vm = data?.viewMode === 'scroll' ? 'scroll' : 'pages';
-          this.state.preferences = { ...this.state.preferences, ...data, viewMode: vm };
+          this.state.preferences = {
+            ...this.state.preferences,
+            ...data,
+            viewMode: vm,
+            autoApplyRecurring: Boolean(data?.autoApplyRecurring),
+            recurringPromptSeen: Boolean(data?.recurringPromptSeen)
+          };
           try {
             localStorage.setItem('dayflow_view_mode', vm);
           } catch {
             // ignore storage errors
           }
           this.emit();
+          if (this.state.preferences.autoApplyRecurring) {
+            this.maybeAutoApplyRecurring();
+          }
         }
       })
     );
@@ -368,6 +389,9 @@ class DayflowStore {
       this.emit();
       if (dateKey === getLocalDateKey()) {
         this.schedulePublicSync();
+        if (this.state.preferences.autoApplyRecurring) {
+          this.maybeAutoApplyRecurring();
+        }
       }
     });
   }
@@ -501,11 +525,23 @@ class DayflowStore {
   }
 
   async deleteBlock(blockId) {
+    const removed = this.state.dayBlocks.find((b) => b.id === blockId) || null;
     if (this.state.activeSession?.blockId === blockId) {
       await this.clearActiveSession();
     }
     const filtered = this.state.dayBlocks.filter((b) => b.id !== blockId);
     await this.saveDayBlocks(filtered);
+    return removed;
+  }
+
+  async restoreBlock(block, dateKey = this.state.selectedDate) {
+    if (!block) return;
+    const current = await this.getDayBlocks(dateKey);
+    if (current.some((b) => b.id === block.id)) return;
+    const list = [...current];
+    const insertAt = Math.min(Math.max(0, block.order ?? list.length), list.length);
+    list.splice(insertAt, 0, block);
+    await this.saveDayBlocks(list, dateKey);
   }
 
   async moveBlock(blockId, direction) {
@@ -664,9 +700,9 @@ class DayflowStore {
     );
   }
 
-  startBreak(minutes = 15, nextBlock = null) {
+  async startBreak(minutes = 15, nextBlock = null) {
     const mins = Math.max(1, Number(minutes) || 15);
-    this.state.activeBreak = {
+    const brk = {
       id: generateId('brk'),
       minutes: mins,
       startTime: Date.now(),
@@ -674,14 +710,23 @@ class DayflowStore {
       nextBlockId: nextBlock?.id || '',
       nextBlockTitle: nextBlock?.title || ''
     };
+    this.state.activeBreak = brk;
     this.emit();
-    return this.state.activeBreak;
+    const db = getDb();
+    if (db && this.uid) {
+      await setDoc(doc(db, 'users', this.uid, 'meta', 'activeBreak'), brk).catch(() => {});
+    }
+    return brk;
   }
 
-  clearBreak() {
+  async clearBreak() {
     if (!this.state.activeBreak) return;
     this.state.activeBreak = null;
     this.emit();
+    const db = getDb();
+    if (db && this.uid) {
+      await deleteDoc(doc(db, 'users', this.uid, 'meta', 'activeBreak')).catch(() => {});
+    }
   }
 
   async clearActiveSession() {
@@ -800,8 +845,16 @@ class DayflowStore {
 
   async deleteTimeLog(logId) {
     const db = getDb();
-    if (!db || !this.uid) return;
+    if (!db || !this.uid) return null;
+    const removed = this.state.timeLogs.find((l) => l.id === logId) || null;
     await deleteDoc(doc(db, 'users', this.uid, 'timeLogs', logId));
+    return removed;
+  }
+
+  async restoreTimeLog(log) {
+    const db = getDb();
+    if (!db || !this.uid || !log?.id) return;
+    await setDoc(doc(db, 'users', this.uid, 'timeLogs', log.id), log);
   }
 
   async applyRoutineToDay(routineId) {
@@ -857,7 +910,9 @@ class DayflowStore {
       notes: String(item.notes || '').trim(),
       recurrence: {
         type: item.recurrence?.type || 'daily',
-        days: Array.isArray(item.recurrence?.days) ? item.recurrence.days.map(Number) : []
+        days: Array.isArray(item.recurrence?.days) ? item.recurrence.days.map(Number) : [],
+        intervalDays: Number(item.recurrence?.intervalDays) || 1,
+        startDate: item.recurrence?.startDate || getLocalDateKey()
       },
       updatedAt: Date.now()
     };
@@ -919,9 +974,11 @@ class DayflowStore {
       recurrence: goal.recurrence && goal.recurrence.type && goal.recurrence.type !== 'none'
         ? {
             type: goal.recurrence.type,
-            days: Array.isArray(goal.recurrence.days) ? goal.recurrence.days.map(Number) : []
+            days: Array.isArray(goal.recurrence.days) ? goal.recurrence.days.map(Number) : [],
+            intervalDays: Number(goal.recurrence.intervalDays) || 1,
+            startDate: goal.recurrence.startDate || getLocalDateKey()
           }
-        : { type: 'none', days: [] },
+        : { type: 'none', days: [], intervalDays: 1, startDate: '' },
       subtasks: (goal.subtasks || []).map((st) => ({
         id: st.id || generateId('sub'),
         title: String(st.title || '').trim(),
@@ -964,7 +1021,7 @@ class DayflowStore {
     await this.saveGoal({ ...goal, subtasks });
   }
 
-  /* Preferences (View Mode: pages | scroll) */
+  /* Preferences (View Mode, Auto-Apply Recurring) */
   async setViewMode(mode) {
     const vm = mode === 'scroll' ? 'scroll' : 'pages';
     this.state.preferences = { ...this.state.preferences, viewMode: vm };
@@ -981,6 +1038,61 @@ class DayflowStore {
       { viewMode: vm, updatedAt: Date.now() },
       { merge: true }
     );
+  }
+
+  async setAutoApplyRecurring(enabled) {
+    const val = Boolean(enabled);
+    this.state.preferences = {
+      ...this.state.preferences,
+      autoApplyRecurring: val,
+      recurringPromptSeen: true
+    };
+    this.emit();
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await setDoc(
+      doc(db, 'users', this.uid, 'meta', 'preferences'),
+      { autoApplyRecurring: val, recurringPromptSeen: true, updatedAt: Date.now() },
+      { merge: true }
+    );
+    if (val) {
+      await this.maybeAutoApplyRecurring();
+    }
+  }
+
+  async markRecurringPromptSeen() {
+    this.state.preferences = { ...this.state.preferences, recurringPromptSeen: true };
+    const db = getDb();
+    if (!db || !this.uid) return;
+    await setDoc(
+      doc(db, 'users', this.uid, 'meta', 'preferences'),
+      { recurringPromptSeen: true, updatedAt: Date.now() },
+      { merge: true }
+    );
+  }
+
+  async maybeAutoApplyRecurring() {
+    if (!this.uid || !this.state.preferences.autoApplyRecurring) return;
+    const todayKey = getLocalDateKey();
+    if (this.state.selectedDate !== todayKey) return;
+    const due = this.getDueRecurringBlocks(todayKey);
+    if (due.length > 0 && !this._autoApplying) {
+      this._autoApplying = true;
+      try {
+        await this.applyDueRecurringBlocks(todayKey);
+      } finally {
+        this._autoApplying = false;
+      }
+    }
+  }
+
+  async updateWorkoutExerciseLoad(workoutId, exerciseId, newLoadNote) {
+    const workout = this.state.workouts.find((w) => w.id === workoutId);
+    if (!workout) return;
+    const exercises = (workout.exercises || []).map((ex) =>
+      ex.id === exerciseId ? { ...ex, loadNote: String(newLoadNote || '').trim() } : ex
+    );
+    await this.saveWorkout({ ...workout, exercises });
   }
 
   /* Workouts (Fichas de Treino + Sub-Exercícios) */
@@ -1039,7 +1151,7 @@ class DayflowStore {
     await this.updateBlock(blockId, { exerciseProgress: current });
   }
 
-  /* Notes (Área leve de Notas) */
+  /* Notes (Área leve de Notas — WYSIWYG + plain text) */
   async saveNote(note) {
     const db = getDb();
     if (!db || !this.uid) return null;
@@ -1050,6 +1162,7 @@ class DayflowStore {
       title: String(note.title || '').trim(),
       category: sanitizeCategory(note.category || 'outros'),
       content: String(note.content || '').trim(),
+      contentHtml: String(note.contentHtml || '').trim(),
       aiFootnote: String(note.aiFootnote || '').trim(),
       createdAt: note.createdAt || now,
       updatedAt: now
@@ -1193,11 +1306,13 @@ class DayflowStore {
     const activeTitle =
       shareTitles && this.state.activeSession?.title ? this.state.activeSession.title : '';
 
+    const effectiveName = this.state.profile?.customDisplayName || this.userMeta.displayName;
+
     await setDoc(
       doc(db, 'profiles', this.uid),
       {
         uid: this.uid,
-        displayName: this.userMeta.displayName,
+        displayName: effectiveName,
         photoURL: this.userMeta.photoURL,
         todayDate: todayKey,
         todayPoints: score.totalPoints,
@@ -1214,6 +1329,101 @@ class DayflowStore {
       },
       { merge: true }
     );
+  }
+
+  async setCustomDisplayName(nickname) {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const clean = String(nickname || '').trim().slice(0, 28);
+    const effective = clean || this.userMeta.displayName;
+    await setDoc(
+      doc(db, 'profiles', this.uid),
+      { customDisplayName: clean, displayName: effective },
+      { merge: true }
+    );
+    if (this.state.profile?.friendCode) {
+      await setDoc(
+        doc(db, 'friendCodes', this.state.profile.friendCode),
+        { uid: this.uid, displayName: effective },
+        { merge: true }
+      );
+    }
+  }
+
+  /* Interactive Tutorial Sample Creation & Full Cleanup */
+  async createTutorialSampleItems() {
+    const todayKey = getLocalDateKey();
+    const current = await this.getDayBlocks(todayKey);
+    const sampleBlock = {
+      id: generateId('tutblk'),
+      title: 'Exemplo: Sessão de Foco (Tutorial)',
+      category: 'estudos',
+      plannedMinutes: 25,
+      scheduledTime: '',
+      status: 'pending',
+      wasPostponed: false,
+      order: current.length,
+      goalId: '',
+      workoutId: '',
+      groupId: '',
+      groupTaskId: '',
+      exerciseProgress: {},
+      notes: 'Clique aqui para ver estados, chips de tempo e notas rápidas.',
+      aiFootnote: '',
+      recurringId: '',
+      _isTutorial: true
+    };
+    await this.saveDayBlocks([...current, sampleBlock], todayKey);
+
+    const db = getDb();
+    if (db && this.uid) {
+      const goalId = generateId('tutgol');
+      await setDoc(doc(db, 'users', this.uid, 'goals', goalId), {
+        id: goalId,
+        title: 'Exemplo: Meta da Semana (Tutorial)',
+        category: 'projetos',
+        sprint: 'Sprint Tutorial',
+        targetDate: '',
+        notes: 'Você pode quebrar metas em submetas menores.',
+        aiFootnote: '',
+        recurrence: { type: 'none', days: [], intervalDays: 1, startDate: '' },
+        subtasks: [
+          { id: generateId('sub'), title: 'Conhecer o fluxo do dia', done: true },
+          { id: generateId('sub'), title: 'Testar o cronômetro ou registro manual', done: false }
+        ],
+        _isTutorial: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      });
+    }
+    return sampleBlock;
+  }
+
+  async cleanupTutorialItems() {
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const todayKey = getLocalDateKey();
+    const current = await this.getDayBlocks(todayKey);
+    const tutorialBlockIds = new Set(current.filter((b) => b._isTutorial).map((b) => b.id));
+
+    if (this.state.activeSession && tutorialBlockIds.has(this.state.activeSession.blockId)) {
+      await this.clearActiveSession();
+    }
+
+    const cleanedBlocks = current.filter((b) => !b._isTutorial);
+    if (cleanedBlocks.length !== current.length) {
+      await this.saveDayBlocks(cleanedBlocks, todayKey);
+    }
+
+    for (const g of this.state.goals.filter((x) => x._isTutorial)) {
+      await this.deleteGoal(g.id);
+    }
+    for (const r of this.state.routines.filter((x) => x._isTutorial)) {
+      await this.deleteRoutine(r.id);
+    }
+    for (const l of this.state.timeLogs.filter((x) => tutorialBlockIds.has(x.blockId))) {
+      await this.deleteTimeLog(l.id);
+    }
   }
 
   async setShareTitles(enabled) {

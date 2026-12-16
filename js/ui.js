@@ -1,6 +1,7 @@
 import { store } from './store.js';
 import {
   CATEGORIES,
+  WEEKDAYS,
   getCategoryMeta,
   getStatusMeta,
   formatDateLabel,
@@ -8,9 +9,12 @@ import {
   formatTimerClock,
   formatTimeHM,
   formatRecurrenceLabel,
+  matchesRecurrence,
+  shiftDateKey,
   getLocalDateKey,
   escapeHtml,
   renderSimpleMarkdown,
+  sanitizeRichHtml,
   generateId
 } from './utils.js';
 import {
@@ -53,7 +57,8 @@ import {
   openGroupGoalModal,
   openShareTemplateModal,
   openCategoryModal,
-  openPostTaskFlowModal
+  openPostTaskFlowModal,
+  openAutoRecurringPromptModal
 } from './forms.js';
 
 export {
@@ -71,19 +76,23 @@ export {
   openGroupGoalModal,
   openShareTemplateModal,
   openCategoryModal,
-  openPostTaskFlowModal
+  openPostTaskFlowModal,
+  openAutoRecurringPromptModal
 };
 
 let currentView = 'today';
-let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'insights' | 'social' | 'ai'
+let currentToolsTab = 'workouts'; // 'workouts' | 'notes' | 'agenda' | 'insights' | 'social' | 'ai'
 let activeSocialDetail = null; // { type: 'friend', uid } | { type: 'group', id } | null
 let activeNoteEditorId = null; // null | 'new' | noteId
-let noteEditorMode = 'write'; // 'write' | 'preview'
 let groupRankRange = 'today'; // 'today' | '7d'
 let expandedBlockId = null;
 let expandedPeerUid = null;
 let inlineEditBlockId = null;
-let insightsRange = '7d'; // 'today' | '7d' | 'all'
+let insightsRange = '7d'; // 'today' | 'yesterday' | 'date' | '7d' | 'all'
+let insightsSpecificDate = getLocalDateKey();
+let agendaMonthOffset = 0;
+let agendaSelectedDate = getLocalDateKey();
+let focusModeOpen = false;
 let pendingAIPlan = null;
 
 const searchQueries = {
@@ -120,19 +129,39 @@ export function cycleTheme() {
   showToast(labels[next]);
 }
 
-/* Toasts */
-export function showToast(message, { isError = false, duration = 2600 } = {}) {
+/* Toasts (with optional Undo action button) */
+export function showToast(message, { isError = false, duration = 2800, actionLabel = '', onAction = null } = {}) {
   const container = document.getElementById('toast-container');
   if (!container) return;
   const el = document.createElement('div');
   el.className = `toast ${isError ? 'toast-error' : ''}`;
-  el.textContent = message;
-  container.appendChild(el);
-  requestAnimationFrame(() => el.classList.add('show'));
-  setTimeout(() => {
+
+  const span = document.createElement('span');
+  span.textContent = message;
+  el.appendChild(span);
+
+  let timer = null;
+  const dismiss = () => {
+    if (timer) clearTimeout(timer);
     el.classList.remove('show');
     setTimeout(() => el.remove(), 220);
-  }, duration);
+  };
+
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', async () => {
+      dismiss();
+      await onAction();
+    });
+    el.appendChild(btn);
+  }
+
+  container.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  timer = setTimeout(dismiss, actionLabel ? Math.max(duration, 4800) : duration);
 }
 
 export function setCurrentView(view) {
@@ -247,7 +276,15 @@ export function updateActiveTimerDisplay(state) {
   const timerEl = document.getElementById('active-timer');
   if (timerEl && state.activeSession) {
     const elapsed = Math.max(0, Math.floor((Date.now() - state.activeSession.startTime) / 1000));
-    timerEl.textContent = formatTimerClock(elapsed);
+    const formatted = formatTimerClock(elapsed);
+    timerEl.textContent = formatted;
+    const focusClock = document.getElementById('focus-clock');
+    if (focusClock) focusClock.textContent = formatted;
+    const focusProg = document.getElementById('focus-progress-fill');
+    if (focusProg && Number(state.activeSession.plannedMinutes) > 0) {
+      const pct = Math.min(100, Math.round((elapsed / (state.activeSession.plannedMinutes * 60)) * 100));
+      focusProg.style.width = `${pct}%`;
+    }
   }
 
   const breakTimerEl = document.getElementById('break-timer');
@@ -273,8 +310,16 @@ export function renderCurrentView(state) {
   if (!container) return;
 
   const activeEl = document.activeElement;
-  if (activeEl?.id === 'note-editor-title' || activeEl?.id === 'note-editor-content') {
+  if (
+    activeEl?.id === 'note-editor-title' ||
+    activeEl?.id === 'note-editor-wysiwyg' ||
+    activeEl?.id === 'note-editor-content'
+  ) {
     return;
+  }
+
+  if (focusModeOpen) {
+    renderFocusOverlay(state);
   }
 
   const focusedSearchView = activeEl?.dataset?.searchView || null;
@@ -412,6 +457,7 @@ function renderTodayView(state) {
                ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
                     <button class="btn btn-primary btn-sm" data-action="open-add-block">+ Bloco detalhado</button>
                     <button class="btn btn-ai btn-sm" data-action="open-ai">✦ Montar dia com IA</button>
+                    <button class="btn btn-ghost btn-sm" data-action="start-tutorial">✨ Tour rápido</button>
                   </div>`
                : ''
            }
@@ -467,15 +513,16 @@ function renderTodayView(state) {
                                .map((ex) => {
                                  const checked = Boolean(progress[ex.id]);
                                  return `
-                                   <label class="workout-ex-item ${checked ? 'done' : ''}" style="cursor:pointer">
-                                     <span style="display:flex;align-items:center;gap:8px">
+                                   <div class="workout-ex-item ${checked ? 'done' : ''}">
+                                     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1">
                                        <input type="checkbox" ${checked ? 'checked' : ''} data-action="toggle-block-ex" data-block-id="${escapeHtml(b.id)}" data-ex-id="${escapeHtml(ex.id)}" />
                                        <strong>${escapeHtml(ex.name)}</strong>
-                                     </span>
-                                     <span class="muted" style="font-size:0.76rem;text-align:right">
-                                       ${escapeHtml(ex.prescription)}${ex.loadNote ? ` · ${escapeHtml(ex.loadNote)}` : ''}
-                                     </span>
-                                   </label>
+                                     </label>
+                                     <div style="display:flex;align-items:center;gap:6px">
+                                       <span class="muted" style="font-size:0.76rem">${escapeHtml(ex.prescription)}</span>
+                                       <button type="button" class="quick-chip" data-action="quick-edit-load" data-workout-id="${escapeHtml(linkedWorkout.id)}" data-ex-id="${escapeHtml(ex.id)}" data-current-load="${escapeHtml(ex.loadNote || '')}" title="Atualizar carga/observação">${escapeHtml(ex.loadNote || '+ carga')}</button>
+                                     </div>
+                                   </div>
                                  `;
                                })
                                .join('')
@@ -882,13 +929,15 @@ function renderRoutinesView(state) {
   `;
 }
 
-/* 4. FERRAMENTAS HUB (Workouts, Notes, Insights, Social, AI) */
+/* 4. FERRAMENTAS HUB (Workouts, Notes, Agenda, Insights, Social, AI) */
 function renderToolsHub(state) {
   let contentHtml = '';
   if (currentToolsTab === 'workouts') {
     contentHtml = renderWorkoutsTool(state);
   } else if (currentToolsTab === 'notes') {
     contentHtml = renderNotesTool(state);
+  } else if (currentToolsTab === 'agenda') {
+    contentHtml = renderAgendaTool(state);
   } else if (currentToolsTab === 'insights') {
     contentHtml = renderInsightsTool(state);
   } else if (currentToolsTab === 'social') {
@@ -905,6 +954,7 @@ function renderToolsHub(state) {
     <div class="tools-subnav" role="tablist">
       <button class="tools-tab ${currentToolsTab === 'workouts' ? 'active' : ''}" data-action="open-tools-tab" data-tab="workouts">Treinos</button>
       <button class="tools-tab ${currentToolsTab === 'notes' ? 'active' : ''}" data-action="open-tools-tab" data-tab="notes">Notas</button>
+      <button class="tools-tab ${currentToolsTab === 'agenda' ? 'active' : ''}" data-action="open-tools-tab" data-tab="agenda">Agenda</button>
       <button class="tools-tab ${currentToolsTab === 'insights' ? 'active' : ''}" data-action="open-tools-tab" data-tab="insights">Resumo</button>
       <button class="tools-tab ${currentToolsTab === 'social' ? 'active' : ''}" data-action="open-tools-tab" data-tab="social">Social</button>
       <button class="tools-tab ${currentToolsTab === 'ai' ? 'active' : ''}" data-action="open-tools-tab" data-tab="ai">✦ IA</button>
@@ -1046,9 +1096,15 @@ function renderNoteEditorView(state) {
 
   const title = existing?.title || '';
   const category = existing?.category || 'outros';
-  const content = existing?.content || '';
-  const words = content.trim() ? content.trim().split(/\s+/).length : 0;
-  const chars = content.length;
+  const plainContent = existing?.content || '';
+  const initialHtml = existing?.contentHtml
+    ? sanitizeRichHtml(existing.contentHtml)
+    : plainContent
+      ? renderSimpleMarkdown(plainContent)
+      : '';
+
+  const words = plainContent.trim() ? plainContent.trim().split(/\s+/).length : 0;
+  const chars = plainContent.length;
 
   return `
     <div class="note-editor-card" data-note-id="${escapeHtml(existing?.id || 'new')}">
@@ -1061,10 +1117,6 @@ function renderNoteEditorView(state) {
         </div>
 
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <div class="segmented-tabs" style="margin:0;padding:3px">
-            <button type="button" class="segmented-tab ${noteEditorMode === 'write' ? 'active' : ''}" data-action="set-note-mode" data-mode="write" style="padding:5px 10px;font-size:0.78rem">Editar</button>
-            <button type="button" class="segmented-tab ${noteEditorMode === 'preview' ? 'active' : ''}" data-action="set-note-mode" data-mode="preview" style="padding:5px 10px;font-size:0.78rem">Visualizar</button>
-          </div>
           ${
             existing
               ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ai-footnote-note" data-id="${escapeHtml(existing.id)}" title="Gerar resumo curto">✦ Resumo</button>
@@ -1090,31 +1142,146 @@ function renderNoteEditorView(state) {
           : ''
       }
 
-      ${
-        noteEditorMode === 'write'
-          ? `<div class="editor-toolbar" role="toolbar" aria-label="Formatação de texto">
-               <button type="button" class="toolbar-btn" data-md-fmt="h2" title="Título">H2</button>
-               <button type="button" class="toolbar-btn" data-md-fmt="bold" title="Negrito"><strong>B</strong></button>
-               <button type="button" class="toolbar-btn" data-md-fmt="italic" title="Itálico"><em>I</em></button>
-               <button type="button" class="toolbar-btn" data-md-fmt="list" title="Lista">• Lista</button>
-               <button type="button" class="toolbar-btn" data-md-fmt="check" title="Checklist">☑ Check</button>
-               <button type="button" class="toolbar-btn" data-md-fmt="quote" title="Citação">❝ Citação</button>
-               <button type="button" class="toolbar-btn" data-md-fmt="code" title="Código">&lt;/&gt;</button>
-               <button type="button" class="toolbar-btn" data-md-fmt="hr" title="Separador">—</button>
-             </div>
-             <textarea
-               id="note-editor-content"
-               class="editor-textarea"
-               placeholder="Escreva livremente... Use os botões acima ou Markdown (# Título, **negrito**, - [ ] checklist)."
-             >${escapeHtml(content)}</textarea>`
-          : `<div id="note-editor-preview" class="editor-preview">
-               ${content.trim() ? renderSimpleMarkdown(content) : '<p class="muted">Nada escrito ainda.</p>'}
-             </div>`
-      }
+      <div class="editor-toolbar" role="toolbar" aria-label="Formatação visual">
+        <button type="button" class="toolbar-btn" data-rich-cmd="h2" title="Título">Título</button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="bold" title="Negrito"><strong>B</strong></button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="italic" title="Itálico"><em>I</em></button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="underline" title="Sublinhado"><u>U</u></button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="ul" title="Lista com marcadores">• Lista</button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="ol" title="Lista numerada">1. Lista</button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="check" title="Inserir caixinha de tarefa">☑ Tarefa</button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="quote" title="Destaque / Citação">❝ Destaque</button>
+        <button type="button" class="toolbar-btn" data-rich-cmd="hr" title="Linha divisória">—</button>
+      </div>
+
+      <div
+        id="note-editor-wysiwyg"
+        class="editor-wysiwyg"
+        contenteditable="true"
+        data-placeholder="Comece a escrever como no Word ou Google Docs..."
+      >${initialHtml}</div>
 
       <div class="editor-footer">
         <span id="note-editor-counts">${words} palavra(s) · ${chars} caracteres</span>
-        <span id="note-editor-status">${existing ? 'Salvo na nuvem' : 'Nova nota (clique em Salvar ou comece a escrever)'}</span>
+        <span id="note-editor-status">${existing ? 'Salvo na nuvem' : 'Nova nota (salva automaticamente ao escrever)'}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderAgendaTool(state) {
+  const now = new Date();
+  const viewDate = new Date(now.getFullYear(), now.getMonth() + agendaMonthOffset, 1);
+  const year = viewDate.getFullYear();
+  const month = viewDate.getMonth();
+  const monthLabel = viewDate.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  const firstDayOfWeek = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const todayKey = getLocalDateKey();
+
+  const loggedDates = new Set(state.timeLogs.map((l) => l.date));
+
+  const cells = [];
+  for (let i = 0; i < firstDayOfWeek; i++) {
+    cells.push(`<div class="cal-day is-empty"></div>`);
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const recCount = state.recurringBlocks.filter((r) => matchesRecurrence(r.recurrence, key)).length;
+    const goalRecCount = state.goals.filter((g) => matchesRecurrence(g.recurrence, key)).length;
+    const hasLog = loggedDates.has(key);
+
+    cells.push(`
+      <button
+        type="button"
+        class="cal-day ${key === todayKey ? 'is-today' : ''} ${key === agendaSelectedDate ? 'is-selected' : ''}"
+        data-action="select-agenda-date"
+        data-date="${key}"
+      >
+        <span style="font-size:0.82rem;font-weight:600">${day}</span>
+        <div class="cal-dots">
+          ${recCount > 0 ? `<span class="cal-dot" style="background:var(--primary)" title="${recCount} recorrente(s)"></span>` : ''}
+          ${goalRecCount > 0 ? `<span class="cal-dot" style="background:var(--warning)" title="${goalRecCount} meta(s)"></span>` : ''}
+          ${hasLog ? `<span class="cal-dot" style="background:var(--success)" title="Tempo registrado"></span>` : ''}
+        </div>
+      </button>
+    `);
+  }
+
+  const selRecurring = state.recurringBlocks.filter((r) => matchesRecurrence(r.recurrence, agendaSelectedDate));
+  const selGoals = state.goals.filter((g) => matchesRecurrence(g.recurrence, agendaSelectedDate));
+  const selLogs = state.timeLogs.filter((l) => l.date === agendaSelectedDate);
+
+  return `
+    <div class="grid-today">
+      <div class="card">
+        <div class="stat-row" style="margin-bottom:12px">
+          <button class="icon-btn icon-btn-sm" data-action="agenda-prev-month" aria-label="Mês anterior">‹</button>
+          <strong style="text-transform:capitalize">${escapeHtml(monthLabel)}</strong>
+          <button class="icon-btn icon-btn-sm" data-action="agenda-next-month" aria-label="Próximo mês">›</button>
+        </div>
+        <div class="calendar-weekdays">
+          ${WEEKDAYS.map((w) => `<span>${w.short}</span>`).join('')}
+        </div>
+        <div class="calendar-grid">${cells.join('')}</div>
+        <div class="block-meta" style="margin-top:12px">
+          <span><span class="cal-dot" style="display:inline-block;background:var(--primary)"></span> Blocos recorrentes</span>
+          <span><span class="cal-dot" style="display:inline-block;background:var(--warning)"></span> Metas recorrentes</span>
+          <span><span class="cal-dot" style="display:inline-block;background:var(--success)"></span> Com tempo registrado</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="stat-row" style="margin-bottom:10px">
+          <h3 class="card-title" style="margin:0">${escapeHtml(formatDateLabel(agendaSelectedDate))} (${escapeHtml(agendaSelectedDate)})</h3>
+          <button class="btn btn-primary btn-sm" data-action="jump-to-date" data-date="${escapeHtml(agendaSelectedDate)}">Abrir dia ›</button>
+        </div>
+
+        <div style="margin-bottom:12px">
+          <div class="form-section-title">Recorrentes previstos (${selRecurring.length})</div>
+          ${
+            selRecurring.length === 0
+              ? `<p class="muted" style="font-size:0.82rem;margin:0">Nenhum bloco recorrente para esta data.</p>`
+              : selRecurring
+                  .map(
+                    (r) => `
+                      <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:0.85rem">
+                        <span><strong>${escapeHtml(r.title)}</strong> <span class="muted">(${escapeHtml(formatRecurrenceLabel(r.recurrence))})</span></span>
+                        <span class="muted">${r.plannedMinutes || 30}m</span>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+
+        ${
+          selGoals.length > 0
+            ? `<div style="margin-bottom:12px">
+                 <div class="form-section-title">Metas recorrentes (${selGoals.length})</div>
+                 ${selGoals.map((g) => `<div style="font-size:0.84rem;padding:4px 0">◎ ${escapeHtml(g.title)}</div>`).join('')}
+               </div>`
+            : ''
+        }
+
+        <div>
+          <div class="form-section-title">Tempo registrado (${selLogs.length})</div>
+          ${
+            selLogs.length === 0
+              ? `<p class="muted" style="font-size:0.82rem;margin:0">Sem registros nesta data.</p>`
+              : selLogs
+                  .map(
+                    (l) => `
+                      <div style="display:flex;justify-content:space-between;padding:5px 0;font-size:0.84rem">
+                        <span>${escapeHtml(l.title)}</span>
+                        <strong>${formatDurationCompact(l.durationSeconds)}</strong>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
       </div>
     </div>
   `;
@@ -1122,17 +1289,27 @@ function renderNoteEditorView(state) {
 
 function renderInsightsTool(state) {
   const todayKey = getLocalDateKey();
+  const yesterdayKey = shiftDateKey(todayKey, -1);
   const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const query = searchQueries.insights;
 
+  const targetSingleDate =
+    insightsRange === 'today'
+      ? todayKey
+      : insightsRange === 'yesterday'
+        ? yesterdayKey
+        : insightsRange === 'date'
+          ? insightsSpecificDate
+          : null;
+
   const rangeLogs = state.timeLogs.filter((l) => {
-    if (insightsRange === 'today') return l.date === todayKey;
+    if (targetSingleDate) return l.date === targetSingleDate;
     if (insightsRange === '7d') return (l.startTime || 0) >= sevenDaysAgo;
     return true;
   });
 
   const filteredLogs = rangeLogs.filter((l) => {
-    const cat = getCategoryMeta(l.category);
+    const cat = getCategoryMeta(l.category, store.getExtraCategories());
     return matchesQuery(query, l.title, l.date, cat.label, formatDurationCompact(l.durationSeconds));
   });
 
@@ -1170,12 +1347,18 @@ function renderInsightsTool(state) {
 
   return `
     <div class="section-header" style="margin-bottom:10px">
-      <div style="display:flex;gap:6px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
         <button class="btn btn-sm ${insightsRange === 'today' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="today">Hoje</button>
+        <button class="btn btn-sm ${insightsRange === 'yesterday' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="yesterday">Ontem</button>
         <button class="btn btn-sm ${insightsRange === '7d' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="7d">7 dias</button>
         <button class="btn btn-sm ${insightsRange === 'all' ? 'btn-primary' : 'btn-ghost'}" data-action="set-range" data-range="all">Tudo</button>
+        <input type="date" id="insights-date-picker" class="input" value="${escapeHtml(targetSingleDate || insightsSpecificDate)}" style="width:auto;padding:5px 8px;font-size:0.8rem" title="Ver resumo de outro dia" />
       </div>
-      <button class="btn btn-ghost btn-sm" data-action="open-manual-log">+ Registro manual</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn btn-ai btn-sm" data-action="share-summary-card" title="Gerar card visual PNG para WhatsApp/redes">📤 Card</button>
+        <button class="btn btn-ghost btn-sm" data-action="copy-summary-text" title="Copiar resumo em texto">📋 Copiar</button>
+        <button class="btn btn-ghost btn-sm" data-action="open-manual-log">+ Manual</button>
+      </div>
     </div>
 
     <div class="grid-cards" style="margin-bottom:16px">
@@ -1184,12 +1367,12 @@ function renderInsightsTool(state) {
           <h3 class="card-title" style="margin:0">Atividade nos últimos 7 dias</h3>
           <span class="muted" style="font-size:0.78rem">Tempo diário</span>
         </div>
-        ${renderWeeklyBarChart(state.timeLogs, todayKey)}
+        ${renderWeeklyBarChart(state.timeLogs, targetSingleDate || todayKey)}
       </div>
 
       <div class="card">
         <div class="stat-row" style="margin-bottom:10px">
-          <h3 class="card-title" style="margin:0">Distribuição por categoria</h3>
+          <h3 class="card-title" style="margin:0">Distribuição (${targetSingleDate ? escapeHtml(formatDateLabel(targetSingleDate)) : insightsRange === '7d' ? '7 dias' : 'Tudo'})</h3>
           <strong>${formatDurationCompact(totalSecs)}</strong>
         </div>
         ${renderCategoryDonut(byCat, { size: 138, stroke: 17 }, store.getExtraCategories())}
@@ -2039,11 +2222,30 @@ export function openSettingsModal(user, onSignOut) {
       </div>
 
       <div class="form-group">
+        <label>Apelido no Social (opcional)</label>
+        <div style="display:flex;gap:6px">
+          <input class="input" id="input-social-nickname" value="${escapeHtml(store.state.profile?.customDisplayName || '')}" placeholder="${escapeHtml(user?.displayName || 'Seu apelido curto')}" />
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-save-nickname">Salvar</button>
+        </div>
+      </div>
+
+      <div class="form-group">
         <label>Modo de navegação (sincronizado entre PC e celular)</label>
         <div class="segmented-tabs">
           <button type="button" class="segmented-tab ${currentViewMode === 'pages' ? 'active' : ''}" data-viewmode-opt="pages">Páginas por tópico</button>
           <button type="button" class="segmented-tab ${currentViewMode === 'scroll' ? 'active' : ''}" data-viewmode-opt="scroll">Rolagem contínua</button>
         </div>
+      </div>
+
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--text);cursor:pointer">
+          <input type="checkbox" id="chk-auto-recurring" ${store.state.preferences?.autoApplyRecurring ? 'checked' : ''} />
+          <span>Adicionar blocos recorrentes automaticamente ao abrir o dia</span>
+        </label>
+      </div>
+
+      <div class="form-group">
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-open-tutorial-settings">✨ Refazer tutorial guiado</button>
       </div>
 
       <div class="form-group">
@@ -2136,6 +2338,22 @@ export function openSettingsModal(user, onSignOut) {
   document.getElementById('btn-modal-logout')?.addEventListener('click', () => {
     closeModal();
     onSignOut();
+  });
+
+  document.getElementById('btn-save-nickname')?.addEventListener('click', async () => {
+    const val = document.getElementById('input-social-nickname')?.value || '';
+    await store.setCustomDisplayName(val);
+    showToast('Apelido atualizado!');
+  });
+
+  document.getElementById('chk-auto-recurring')?.addEventListener('change', async (e) => {
+    await store.setAutoApplyRecurring(e.target.checked);
+    showToast(e.target.checked ? 'Recorrentes automáticos ativados!' : 'Recorrentes automáticos desativados.');
+  });
+
+  document.getElementById('btn-open-tutorial-settings')?.addEventListener('click', () => {
+    closeModal();
+    document.dispatchEvent(new CustomEvent('dayflow:start-tutorial'));
   });
 
   document.querySelectorAll('[data-viewmode-opt]').forEach((btn) => {
@@ -2245,16 +2463,118 @@ export function getActiveNoteEditorId() {
   return activeNoteEditorId;
 }
 
-export function setNoteEditorMode(mode) {
-  noteEditorMode = mode === 'preview' ? 'preview' : 'write';
-}
-
 export function setInlineEditBlockId(id) {
   inlineEditBlockId = id;
 }
 
-export function setInsightsRange(range) {
+export function setInsightsRange(range, specificDate = null) {
   insightsRange = range;
+  if (specificDate) {
+    insightsSpecificDate = specificDate;
+  }
+}
+
+export function getInsightsContext() {
+  const todayKey = getLocalDateKey();
+  const dateKey =
+    insightsRange === 'today'
+      ? todayKey
+      : insightsRange === 'yesterday'
+        ? shiftDateKey(todayKey, -1)
+        : insightsRange === 'date'
+          ? insightsSpecificDate
+          : todayKey;
+  return { range: insightsRange, dateKey };
+}
+
+export function shiftAgendaMonth(delta) {
+  agendaMonthOffset += delta;
+}
+
+export function setAgendaSelectedDate(dateKey) {
+  agendaSelectedDate = dateKey;
+}
+
+export function openFocusMode() {
+  if (!store.state.activeSession) return;
+  focusModeOpen = true;
+  renderFocusOverlay(store.state);
+}
+
+export function closeFocusMode() {
+  focusModeOpen = false;
+  const overlay = document.getElementById('focus-overlay');
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.innerHTML = '';
+  }
+}
+
+export function renderFocusOverlay(state) {
+  const overlay = document.getElementById('focus-overlay');
+  if (!overlay) return;
+  const session = state.activeSession;
+  if (!session) {
+    closeFocusMode();
+    return;
+  }
+
+  const elapsed = Math.max(0, Math.floor((Date.now() - session.startTime) / 1000));
+  const plannedMin = Number(session.plannedMinutes) || 0;
+  const pct = plannedMin > 0 ? Math.min(100, Math.round((elapsed / (plannedMin * 60)) * 100)) : 0;
+  const block = state.dayBlocks.find((b) => b.id === session.blockId);
+  const linkedWorkout = block?.workoutId ? state.workouts.find((w) => w.id === block.workoutId) : null;
+
+  let extraHtml = '';
+  if (linkedWorkout) {
+    const progress = block.exerciseProgress || {};
+    extraHtml = `
+      <div class="workout-checklist" style="text-align:left;margin:16px 0">
+        <div class="workout-checklist-header"><span>Ficha: ${escapeHtml(linkedWorkout.name)}</span></div>
+        ${(linkedWorkout.exercises || [])
+          .map((ex) => {
+            const checked = Boolean(progress[ex.id]);
+            return `
+              <label class="workout-ex-item ${checked ? 'done' : ''}" style="cursor:pointer">
+                <span style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" ${checked ? 'checked' : ''} data-action="toggle-block-ex" data-block-id="${escapeHtml(block.id)}" data-ex-id="${escapeHtml(ex.id)}" />
+                  <strong>${escapeHtml(ex.name)}</strong>
+                </span>
+                <span class="muted" style="font-size:0.78rem">${escapeHtml(ex.prescription)}${ex.loadNote ? ` · ${escapeHtml(ex.loadNote)}` : ''}</span>
+              </label>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  } else if (block?.notes) {
+    extraHtml = `<p class="muted" style="font-size:0.9rem;margin:12px 0">${escapeHtml(block.notes)}</p>`;
+  }
+
+  overlay.innerHTML = `
+    <div class="focus-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        ${renderCategoryPill(session.category)}
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-close-focus">Sair do foco ✕</button>
+      </div>
+      <h2 style="margin:6px 0 0;font-size:1.35rem">${escapeHtml(session.title)}</h2>
+      <div id="focus-clock" class="focus-clock">${formatTimerClock(elapsed)}</div>
+      ${
+        plannedMin > 0
+          ? `<div class="progress-track" style="margin-bottom:8px">
+               <div id="focus-progress-fill" class="progress-fill" style="width:${pct}%"></div>
+             </div>
+             <div class="muted" style="font-size:0.8rem;margin-bottom:16px">Previsto: ${plannedMin} min</div>`
+          : ''
+      }
+      ${extraHtml}
+      <div style="display:flex;gap:10px;justify-content:center;margin-top:20px;flex-wrap:wrap">
+        <button type="button" class="btn btn-ghost btn-lg" id="btn-focus-pause">Pausar</button>
+        <button type="button" class="btn btn-success btn-lg" id="btn-focus-finish">✓ Finalizar</button>
+      </div>
+    </div>
+  `;
+  overlay.classList.remove('hidden');
 }
 
 export function createSubtaskFromInput(title) {

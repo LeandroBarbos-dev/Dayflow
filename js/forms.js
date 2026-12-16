@@ -99,6 +99,8 @@ function renderStatusChips(selected = 'pending') {
 function renderRecurrenceFields(recurrence = null) {
   const type = recurrence?.type || 'none';
   const days = new Set(Array.isArray(recurrence?.days) ? recurrence.days.map(Number) : []);
+  const intervalDays = Number(recurrence?.intervalDays) || 15;
+  const startDate = recurrence?.startDate || getLocalDateKey();
 
   return `
     <div class="form-section">
@@ -116,6 +118,10 @@ function renderRecurrenceFields(recurrence = null) {
           <input type="radio" name="recurrenceType" value="weekdays" ${type === 'weekdays' ? 'checked' : ''} />
           <span>↻ Dias da semana</span>
         </label>
+        <label class="choice-chip ${type === 'interval' ? 'selected' : ''}">
+          <input type="radio" name="recurrenceType" value="interval" ${type === 'interval' ? 'checked' : ''} />
+          <span>↻ A cada N dias</span>
+        </label>
       </div>
       <div id="weekday-picker-wrap" class="weekday-picker ${type === 'weekdays' ? '' : 'hidden'}">
         ${WEEKDAYS.map(
@@ -127,6 +133,16 @@ function renderRecurrenceFields(recurrence = null) {
           `
         ).join('')}
       </div>
+      <div id="interval-picker-wrap" class="input-row ${type === 'interval' ? '' : 'hidden'}" style="margin-top:8px">
+        <div class="form-group" style="margin-bottom:0">
+          <label>Repetir a cada (dias)</label>
+          <input class="input" type="number" name="intervalDays" min="2" max="365" value="${intervalDays}" />
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>A partir de</label>
+          <input class="input" type="date" name="intervalStartDate" value="${escapeHtml(startDate)}" />
+        </div>
+      </div>
     </div>
   `;
 }
@@ -135,7 +151,7 @@ function bindInteractiveFormControls() {
   const body = document.getElementById('modal-body');
   if (!body) return;
 
-  // Choice chips radio visual state + recurrence weekday toggle
+  // Choice chips radio visual state + recurrence toggles
   body.querySelectorAll('.choice-chip input[type="radio"]').forEach((radio) => {
     radio.addEventListener('change', () => {
       const group = radio.closest('[data-chip-group]');
@@ -144,6 +160,7 @@ function bindInteractiveFormControls() {
       });
       if (radio.name === 'recurrenceType') {
         document.getElementById('weekday-picker-wrap')?.classList.toggle('hidden', radio.value !== 'weekdays');
+        document.getElementById('interval-picker-wrap')?.classList.toggle('hidden', radio.value !== 'interval');
       }
     });
   });
@@ -746,6 +763,26 @@ export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
         <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
           Só finalizar (sem iniciar próxima)
         </button>
+      </div>
+    `
+  );
+}
+
+export function openAutoRecurringPromptModal() {
+  openModal(
+    'Ativar Recorrentes Automáticos?',
+    `
+      <div class="modern-form">
+        <div class="form-section">
+          <p style="margin:0 0 8px;font-size:0.9rem;line-height:1.5">
+            Deseja que o Dayflow adicione seus <strong>blocos recorrentes automaticamente</strong> ao abrir o dia?
+          </p>
+          <p class="muted" style="margin:0;font-size:0.8rem">
+            Você pode ativar ou desativar essa opção a qualquer momento em <strong>⚙ Configurações</strong>.
+          </p>
+        </div>
+        <button type="button" class="btn btn-primary btn-full" data-autorec-choice="yes">Sim, adicionar automaticamente</button>
+        <button type="button" class="btn btn-ghost btn-full" data-autorec-choice="no">Não, prefiro adicionar manualmente</button>
       </div>
     `
   );
