@@ -4,41 +4,37 @@ const TOUR_SEEN_KEY = 'dayflow_tour_seen';
 
 const STEPS = [
   {
-    id: 'welcome',
     view: 'today',
-    title: 'Bem-vindo ao Dayflow!',
-    body: 'Quer fazer um tour rápido de 1 minuto? Podemos criar 2 itens de exemplo para você testar tudo agora — e no final você escolhe apagar tudo com 1 clique para não poluir seu histórico.',
-    showSampleChoice: true
+    title: '1/4 · Crie seu primeiro bloco',
+    body: 'Digite uma atividade no campo "+ Adicionar bloco rápido" acima (ou clique em Preencher exemplo).',
+    autoFillLabel: '✨ Preencher exemplo',
+    autoFill: async () => {
+      await store.createTutorialSampleBlock();
+    }
   },
   {
-    id: 'today',
     view: 'today',
-    title: '1. Execução do Dia (Hoje)',
-    body: 'Adicione blocos rápidos no topo, use ○ para check simples, ⏱ para registrar tempo se esqueceu de dar play, ou ▶ Iniciar para rodar o cronômetro sincronizado (com Modo Foco e alarmes). Clique em um bloco para expandir estados (Concluído, Postergado, Cancelado) e notas.'
+    title: '2/4 · Execute no seu ritmo',
+    body: 'Toque no bloco para expandir detalhes, use ▶ Iniciar para cronometrar, ⏱ para registrar tempo depois ou ○ para check rápido.'
   },
   {
-    id: 'goals_routines',
     view: 'goals',
-    title: '2. Metas, Rotinas & Recorrência',
-    body: 'Na aba Metas você quebra objetivos em submetas. Na aba Rotinas você salva modelos reutilizáveis e blocos recorrentes (por dia da semana ou a cada N dias).'
+    title: '3/4 · Metas & Submetas',
+    body: 'Clique em "+ Nova meta" para cadastrar um objetivo ou crie um exemplo para testar o progresso.',
+    autoFillLabel: '✨ Criar meta exemplo',
+    autoFill: async () => {
+      await store.createTutorialSampleGoal();
+    }
   },
   {
-    id: 'tools',
     view: 'tools',
-    title: '3. Aba Ferramentas',
-    body: 'Aqui ficam os recursos avançados sem poluir seu dia: Fichas de Treino, Editor Visual de Notas, Agenda/Calendário, Resumo (com Card compartilhável), Social (Amigos e Grupos) e ✦ IA.'
-  },
-  {
-    id: 'finish',
-    view: 'today',
-    title: 'Tudo pronto!',
-    body: 'Você pode refazer este tutorial quando quiser em ⚙ Configurações. O que deseja fazer com os itens de exemplo criados durante o tour?',
+    title: '4/4 · Explore as Ferramentas',
+    body: 'Treinos, Editor Visual de Notas, Agenda, Resumo (com Card), Social e IA ficam aqui. Feche este balão para testar tudo com calma — você poderá apagar os exemplos depois!',
     isFinal: true
   }
 ];
 
 let currentStep = 0;
-let createdSamples = false;
 
 export function hasSeenTour() {
   return localStorage.getItem(TOUR_SEEN_KEY) === 'true';
@@ -50,16 +46,15 @@ export function markTourSeen() {
 
 export function startTutorial({ navigateView, onDone }) {
   currentStep = 0;
-  createdSamples = false;
   renderStep({ navigateView, onDone });
 }
 
-function closeTourOverlay() {
-  document.getElementById('tour-overlay')?.remove();
+export function closeTourBubble() {
+  document.getElementById('tour-floating-bubble')?.remove();
 }
 
 function renderStep({ navigateView, onDone }) {
-  closeTourOverlay();
+  closeTourBubble();
   const step = STEPS[currentStep];
   if (!step) return;
 
@@ -67,70 +62,46 @@ function renderStep({ navigateView, onDone }) {
     navigateView(step.view);
   }
 
-  const overlay = document.createElement('div');
-  overlay.id = 'tour-overlay';
-  overlay.className = 'tour-overlay';
-
-  let actionsHtml = '';
-  if (step.showSampleChoice) {
-    actionsHtml = `
-      <div class="tour-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="tour-with-samples">Criar exemplos e testar</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="tour-no-samples">Só mostrar o guia</button>
-        <button type="button" class="link-btn" id="tour-skip">Pular</button>
+  const bubble = document.createElement('div');
+  bubble.id = 'tour-floating-bubble';
+  bubble.className = 'tour-floating-bubble';
+  bubble.innerHTML = `
+    <div class="tour-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+        <span class="tour-badge" style="margin:0">${step.title}</span>
+        <button type="button" class="link-btn" id="tour-close">Fechar ✕</button>
       </div>
-    `;
-  } else if (step.isFinal) {
-    actionsHtml = `
+      <p style="margin:0 0 12px">${step.body}</p>
       <div class="tour-actions">
         ${
-          createdSamples
-            ? `<button type="button" class="btn btn-primary btn-sm" id="tour-clean-exit">🧹 Limpar itens do tutorial</button>
-               <button type="button" class="btn btn-ghost btn-sm" id="tour-keep-exit">Manter itens</button>`
-            : `<button type="button" class="btn btn-primary btn-sm" id="tour-keep-exit">Concluir tutorial</button>`
+          step.autoFill
+            ? `<button type="button" class="btn btn-ghost btn-sm" id="tour-autofill">${step.autoFillLabel}</button>`
+            : ''
         }
-      </div>
-    `;
-  } else {
-    actionsHtml = `
-      <div class="tour-actions">
-        <span class="muted" style="font-size:0.78rem">Passo ${currentStep} de ${STEPS.length - 2}</span>
         <div style="display:flex;gap:6px;margin-left:auto">
-          <button type="button" class="btn btn-ghost btn-sm" id="tour-prev">Anterior</button>
-          <button type="button" class="btn btn-primary btn-sm" id="tour-next">Próximo ›</button>
+          ${currentStep > 0 ? `<button type="button" class="btn btn-ghost btn-sm" id="tour-prev">‹ Voltar</button>` : ''}
+          ${
+            step.isFinal
+              ? `<button type="button" class="btn btn-primary btn-sm" id="tour-explore">Explorar livremente ✓</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" id="tour-next">Próximo ›</button>`
+          }
         </div>
       </div>
-    `;
-  }
-
-  overlay.innerHTML = `
-    <div class="tour-card" role="dialog" aria-modal="true">
-      <div class="tour-badge">Guia rápido Dayflow</div>
-      <h3>${step.title}</h3>
-      <p>${step.body}</p>
-      ${actionsHtml}
     </div>
   `;
 
-  document.body.appendChild(overlay);
+  document.body.appendChild(bubble);
 
-  document.getElementById('tour-skip')?.addEventListener('click', () => {
+  document.getElementById('tour-close')?.addEventListener('click', () => {
     markTourSeen();
-    closeTourOverlay();
-    if (onDone) onDone('skipped');
+    closeTourBubble();
+    if (onDone) onDone('closed');
   });
 
-  document.getElementById('tour-with-samples')?.addEventListener('click', async () => {
-    await store.createTutorialSampleItems();
-    createdSamples = true;
-    currentStep = 1;
-    renderStep({ navigateView, onDone });
-  });
-
-  document.getElementById('tour-no-samples')?.addEventListener('click', () => {
-    createdSamples = false;
-    currentStep = 1;
-    renderStep({ navigateView, onDone });
+  document.getElementById('tour-autofill')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    await step.autoFill();
+    e.currentTarget.textContent = '✓ Exemplo criado';
   });
 
   document.getElementById('tour-prev')?.addEventListener('click', () => {
@@ -143,16 +114,9 @@ function renderStep({ navigateView, onDone }) {
     renderStep({ navigateView, onDone });
   });
 
-  document.getElementById('tour-clean-exit')?.addEventListener('click', async () => {
-    await store.cleanupTutorialItems();
+  document.getElementById('tour-explore')?.addEventListener('click', () => {
     markTourSeen();
-    closeTourOverlay();
-    if (onDone) onDone('cleaned');
-  });
-
-  document.getElementById('tour-keep-exit')?.addEventListener('click', () => {
-    markTourSeen();
-    closeTourOverlay();
-    if (onDone) onDone('kept');
+    closeTourBubble();
+    if (onDone) onDone('exploring');
   });
 }

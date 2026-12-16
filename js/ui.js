@@ -270,6 +270,11 @@ export function updateTopbarAndBanner(state) {
       breakBanner.classList.add('hidden');
     }
   }
+
+  const tutBanner = document.getElementById('tutorial-cleanup-banner');
+  if (tutBanner) {
+    tutBanner.classList.toggle('hidden', !store.hasTutorialItems());
+  }
 }
 
 export function updateActiveTimerDisplay(state) {

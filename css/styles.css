@@ -1587,31 +1587,32 @@ html, body {
   border-radius: 50%;
 }
 
-/* Interactive Guided Tutorial Overlay */
-.tour-overlay {
+/* Non-blocking Floating Guided Tutorial Bubble */
+.tour-floating-bubble {
   position: fixed;
-  inset: 0;
-  z-index: 95;
-  background: rgba(15, 23, 42, 0.56);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 18px;
+  left: 50%;
+  bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 12px);
+  transform: translateX(-50%);
+  width: min(94vw, 440px);
+  z-index: 85;
+  pointer-events: auto;
 }
 
 @media (min-width: 768px) {
-  .tour-overlay {
-    align-items: center;
+  .tour-floating-bubble {
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+    transform: none;
   }
 }
 
 .tour-card {
   width: 100%;
-  max-width: 440px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 2px solid var(--primary);
   border-radius: var(--radius-lg);
-  padding: 20px 22px;
+  padding: 16px 18px;
   box-shadow: var(--shadow-md);
 }
 

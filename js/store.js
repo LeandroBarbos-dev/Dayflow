@@ -1351,12 +1351,21 @@ class DayflowStore {
   }
 
   /* Interactive Tutorial Sample Creation & Full Cleanup */
-  async createTutorialSampleItems() {
+  hasTutorialItems() {
+    return (
+      this.state.dayBlocks.some((b) => b._isTutorial) ||
+      this.state.goals.some((g) => g._isTutorial) ||
+      this.state.routines.some((r) => r._isTutorial)
+    );
+  }
+
+  async createTutorialSampleBlock() {
     const todayKey = getLocalDateKey();
     const current = await this.getDayBlocks(todayKey);
+    if (current.some((b) => b._isTutorial)) return current.find((b) => b._isTutorial);
     const sampleBlock = {
       id: generateId('tutblk'),
-      title: 'Exemplo: Sessão de Foco (Tutorial)',
+      title: 'Exemplo: Sessão de Foco',
       category: 'estudos',
       plannedMinutes: 25,
       scheduledTime: '',
@@ -1374,29 +1383,51 @@ class DayflowStore {
       _isTutorial: true
     };
     await this.saveDayBlocks([...current, sampleBlock], todayKey);
-
-    const db = getDb();
-    if (db && this.uid) {
-      const goalId = generateId('tutgol');
-      await setDoc(doc(db, 'users', this.uid, 'goals', goalId), {
-        id: goalId,
-        title: 'Exemplo: Meta da Semana (Tutorial)',
-        category: 'projetos',
-        sprint: 'Sprint Tutorial',
-        targetDate: '',
-        notes: 'Você pode quebrar metas em submetas menores.',
-        aiFootnote: '',
-        recurrence: { type: 'none', days: [], intervalDays: 1, startDate: '' },
-        subtasks: [
-          { id: generateId('sub'), title: 'Conhecer o fluxo do dia', done: true },
-          { id: generateId('sub'), title: 'Testar o cronômetro ou registro manual', done: false }
-        ],
-        _isTutorial: true,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      });
-    }
     return sampleBlock;
+  }
+
+  async createTutorialSampleGoal() {
+    if (this.state.goals.some((g) => g._isTutorial)) return;
+    const db = getDb();
+    if (!db || !this.uid) return;
+    const goalId = generateId('tutgol');
+    await setDoc(doc(db, 'users', this.uid, 'goals', goalId), {
+      id: goalId,
+      title: 'Exemplo: Meta da Semana',
+      category: 'projetos',
+      sprint: 'Sprint Tutorial',
+      targetDate: '',
+      notes: 'Quebre metas em submetas menores.',
+      aiFootnote: '',
+      recurrence: { type: 'none', days: [], intervalDays: 1, startDate: '' },
+      subtasks: [
+        { id: generateId('sub'), title: 'Conhecer o fluxo do dia', done: true },
+        { id: generateId('sub'), title: 'Testar o cronômetro ou ⏱', done: false }
+      ],
+      _isTutorial: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+  }
+
+  async keepTutorialItems() {
+    const todayKey = getLocalDateKey();
+    const current = await this.getDayBlocks(todayKey);
+    if (current.some((b) => b._isTutorial)) {
+      await this.saveDayBlocks(
+        current.map((b) => {
+          const copy = { ...b };
+          delete copy._isTutorial;
+          return copy;
+        }),
+        todayKey
+      );
+    }
+    for (const g of this.state.goals.filter((x) => x._isTutorial)) {
+      const copy = { ...g };
+      delete copy._isTutorial;
+      await this.saveGoal(copy);
+    }
   }
 
   async cleanupTutorialItems() {

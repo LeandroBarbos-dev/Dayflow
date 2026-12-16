@@ -114,10 +114,36 @@ async function saveCurrentNoteFromEditor({ silent = false } = {}) {
   return saved;
 }
 
+function findAncestorTag(node, tagName, boundaryEl) {
+  let cur = node?.nodeType === 3 ? node.parentElement : node;
+  const upper = tagName.toUpperCase();
+  while (cur && cur !== boundaryEl) {
+    if (cur.tagName === upper) return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function exitBlockElementToNewLine(blockEl, editor) {
+  const newLine = document.createElement('div');
+  newLine.innerHTML = '<br>';
+  blockEl.insertAdjacentElement('afterend', newLine);
+  const range = document.createRange();
+  range.setStart(newLine, 0);
+  range.collapse(true);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 function applyRichCommand(cmd) {
   const editor = document.getElementById('note-editor-wysiwyg');
   if (!editor) return;
   editor.focus();
+
+  const sel = window.getSelection();
+  const anchorNode = sel?.anchorNode || editor;
 
   if (cmd === 'bold') {
     document.execCommand('bold', false);
@@ -130,12 +156,39 @@ function applyRichCommand(cmd) {
   } else if (cmd === 'ol') {
     document.execCommand('insertOrderedList', false);
   } else if (cmd === 'h2') {
-    document.execCommand('formatBlock', false, 'h2');
+    const existingH2 = findAncestorTag(anchorNode, 'H2', editor);
+    if (existingH2) {
+      document.execCommand('formatBlock', false, 'div');
+    } else {
+      document.execCommand('formatBlock', false, 'h2');
+    }
   } else if (cmd === 'quote') {
-    document.execCommand('formatBlock', false, 'blockquote');
+    const existingQuote = findAncestorTag(anchorNode, 'BLOCKQUOTE', editor);
+    if (existingQuote) {
+      // Toggle off: exit blockquote cleanly to a normal line below (no nesting!)
+      const isEmpty = !existingQuote.textContent.trim();
+      if (isEmpty) {
+        const div = document.createElement('div');
+        div.innerHTML = '<br>';
+        existingQuote.replaceWith(div);
+        const range = document.createRange();
+        range.setStart(div, 0);
+        range.collapse(true);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } else {
+        exitBlockElementToNewLine(existingQuote, editor);
+      }
+    } else {
+      document.execCommand('formatBlock', false, 'blockquote');
+    }
   } else if (cmd === 'hr') {
     document.execCommand('insertHorizontalRule', false);
   } else if (cmd === 'check') {
+    const existingQuote = findAncestorTag(anchorNode, 'BLOCKQUOTE', editor);
+    if (existingQuote) {
+      exitBlockElementToNewLine(existingQuote, editor);
+    }
     document.execCommand(
       'insertHTML',
       false,
@@ -289,12 +342,22 @@ function bindGlobalEvents() {
     startTutorial({
       navigateView: setCurrentView,
       onDone: (res) => {
-        if (res === 'cleaned') showToast('Itens do tutorial removidos! Seu histórico está limpo.');
-        else if (res === 'kept') showToast('Tutorial concluído!');
+        if (res === 'exploring') {
+          showToast('Explore à vontade! Use o botão no topo para limpar os exemplos quando quiser.');
+        }
       }
     });
   };
   document.addEventListener('dayflow:start-tutorial', launchTour);
+
+  document.getElementById('btn-tutorial-clean')?.addEventListener('click', async () => {
+    await store.cleanupTutorialItems();
+    showToast('Itens do tutorial apagados! Seu histórico está limpo.');
+  });
+  document.getElementById('btn-tutorial-keep')?.addEventListener('click', async () => {
+    await store.keepTutorialItems();
+    showToast('Itens mantidos na sua rotina!');
+  });
 
   document.getElementById('btn-pause-active')?.addEventListener('click', async () => {
     await store.stopActiveSession({ markDone: false });
@@ -771,11 +834,72 @@ function bindGlobalEvents() {
     }
   });
 
+  // Preserve selection when clicking WYSIWYG toolbar buttons
+  document.getElementById('view-container')?.addEventListener('mousedown', (e) => {
+    if (e.target.closest('[data-rich-cmd]')) {
+      e.preventDefault();
+    }
+  });
+
   // Note editor WYSIWYG formatting toolbar clicks
   document.getElementById('view-container')?.addEventListener('click', (e) => {
     const richBtn = e.target.closest('[data-rich-cmd]');
     if (richBtn) {
       applyRichCommand(richBtn.dataset.richCmd);
+    }
+  });
+
+  // Keyboard behavior inside WYSIWYG editor:
+  // - Enter inside blockquote exits blockquote to normal line (Shift+Enter adds line break inside)
+  // - Enter inside checklist row adds fresh unchecked row or exits if empty
+  document.getElementById('view-container')?.addEventListener('keydown', (e) => {
+    const editor = e.target.closest?.('#note-editor-wysiwyg');
+    if (!editor || e.key !== 'Enter') return;
+
+    const sel = window.getSelection();
+    const anchorNode = sel?.anchorNode;
+    if (!anchorNode) return;
+
+    const quoteEl = findAncestorTag(anchorNode, 'BLOCKQUOTE', editor);
+    if (quoteEl) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        document.execCommand('insertLineBreak', false);
+      } else {
+        exitBlockElementToNewLine(quoteEl, editor);
+      }
+      return;
+    }
+
+    const checkRow =
+      anchorNode.nodeType === 3
+        ? anchorNode.parentElement?.closest('.wysiwyg-check-row')
+        : anchorNode.closest?.('.wysiwyg-check-row');
+    if (checkRow && !e.shiftKey) {
+      e.preventDefault();
+      const text = checkRow.textContent.trim();
+      if (!text) {
+        const div = document.createElement('div');
+        div.innerHTML = '<br>';
+        checkRow.replaceWith(div);
+        const range = document.createRange();
+        range.setStart(div, 0);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        const nextRow = document.createElement('div');
+        nextRow.className = 'wysiwyg-check-row';
+        nextRow.innerHTML = '<input type="checkbox" /> <span></span>';
+        checkRow.insertAdjacentElement('afterend', nextRow);
+        const span = nextRow.querySelector('span');
+        const range = document.createRange();
+        range.setStart(span, 0);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
     }
   });
 
