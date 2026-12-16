@@ -237,43 +237,6 @@ export function openBlockModal(existing = null) {
 }
 
 
-export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
-  openModal(
-    'Atividade Finalizada!',
-    `
-      <div class="modern-form">
-        <div class="form-section" style="text-align:center">
-          <div style="font-size:1.4rem;margin-bottom:4px">✓</div>
-          <div style="font-weight:600;font-size:0.98rem">${escapeHtml(finishedTitle || 'Atividade')}</div>
-          <p class="muted" style="font-size:0.82rem;margin:6px 0 0">
-            ${nextBlock ? `Próxima na fila: <strong>${escapeHtml(nextBlock.title)}</strong>` : 'Todas as atividades pendentes de hoje foram concluídas.'}
-          </p>
-        </div>
-
-        ${
-          nextBlock
-            ? `<button type="button" class="btn btn-primary btn-lg btn-full" data-flow-action="start-next" data-next-id="${escapeHtml(nextBlock.id)}">
-                 ▶ Iniciar próxima agora
-               </button>`
-            : ''
-        }
-
-        <div class="form-section">
-          <div class="form-section-title">Fazer uma pausa com alarme?</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="10" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 10 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="15" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 15 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="20" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 20 min</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
-          Só finalizar (sem iniciar próxima)
-        </button>
-      </div>
-    `
-  );
-}
 
 export function openRoutineModal(existing = null) {
   const initialBlocks = existing?.blocks?.length
@@ -374,43 +337,6 @@ export function openGoalModal(existing = null) {
 }
 
 
-export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
-  openModal(
-    'Atividade Finalizada!',
-    `
-      <div class="modern-form">
-        <div class="form-section" style="text-align:center">
-          <div style="font-size:1.4rem;margin-bottom:4px">✓</div>
-          <div style="font-weight:600;font-size:0.98rem">${escapeHtml(finishedTitle || 'Atividade')}</div>
-          <p class="muted" style="font-size:0.82rem;margin:6px 0 0">
-            ${nextBlock ? `Próxima na fila: <strong>${escapeHtml(nextBlock.title)}</strong>` : 'Todas as atividades pendentes de hoje foram concluídas.'}
-          </p>
-        </div>
-
-        ${
-          nextBlock
-            ? `<button type="button" class="btn btn-primary btn-lg btn-full" data-flow-action="start-next" data-next-id="${escapeHtml(nextBlock.id)}">
-                 ▶ Iniciar próxima agora
-               </button>`
-            : ''
-        }
-
-        <div class="form-section">
-          <div class="form-section-title">Fazer uma pausa com alarme?</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="10" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 10 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="15" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 15 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="20" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 20 min</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
-          Só finalizar (sem iniciar próxima)
-        </button>
-      </div>
-    `
-  );
-}
 
 export function openWorkoutModal(existing = null) {
   const initialExercises = existing?.exercises?.length
@@ -502,43 +428,6 @@ export function openNoteModal(existing = null) {
 }
 
 
-export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
-  openModal(
-    'Atividade Finalizada!',
-    `
-      <div class="modern-form">
-        <div class="form-section" style="text-align:center">
-          <div style="font-size:1.4rem;margin-bottom:4px">✓</div>
-          <div style="font-weight:600;font-size:0.98rem">${escapeHtml(finishedTitle || 'Atividade')}</div>
-          <p class="muted" style="font-size:0.82rem;margin:6px 0 0">
-            ${nextBlock ? `Próxima na fila: <strong>${escapeHtml(nextBlock.title)}</strong>` : 'Todas as atividades pendentes de hoje foram concluídas.'}
-          </p>
-        </div>
-
-        ${
-          nextBlock
-            ? `<button type="button" class="btn btn-primary btn-lg btn-full" data-flow-action="start-next" data-next-id="${escapeHtml(nextBlock.id)}">
-                 ▶ Iniciar próxima agora
-               </button>`
-            : ''
-        }
-
-        <div class="form-section">
-          <div class="form-section-title">Fazer uma pausa com alarme?</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="10" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 10 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="15" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 15 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="20" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 20 min</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
-          Só finalizar (sem iniciar próxima)
-        </button>
-      </div>
-    `
-  );
-}
 
 export function openManualLogModal(existing = null) {
   const today = existing?.date || store.state.selectedDate || getLocalDateKey();
@@ -582,43 +471,6 @@ export function openManualLogModal(existing = null) {
 }
 
 
-export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
-  openModal(
-    'Atividade Finalizada!',
-    `
-      <div class="modern-form">
-        <div class="form-section" style="text-align:center">
-          <div style="font-size:1.4rem;margin-bottom:4px">✓</div>
-          <div style="font-weight:600;font-size:0.98rem">${escapeHtml(finishedTitle || 'Atividade')}</div>
-          <p class="muted" style="font-size:0.82rem;margin:6px 0 0">
-            ${nextBlock ? `Próxima na fila: <strong>${escapeHtml(nextBlock.title)}</strong>` : 'Todas as atividades pendentes de hoje foram concluídas.'}
-          </p>
-        </div>
-
-        ${
-          nextBlock
-            ? `<button type="button" class="btn btn-primary btn-lg btn-full" data-flow-action="start-next" data-next-id="${escapeHtml(nextBlock.id)}">
-                 ▶ Iniciar próxima agora
-               </button>`
-            : ''
-        }
-
-        <div class="form-section">
-          <div class="form-section-title">Fazer uma pausa com alarme?</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="10" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 10 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="15" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 15 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="20" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 20 min</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
-          Só finalizar (sem iniciar próxima)
-        </button>
-      </div>
-    `
-  );
-}
 
 export function openCompleteWithTimeModal(block) {
   const defaultMinutes = Number(block?.plannedMinutes) > 0 ? Number(block.plannedMinutes) : 30;
@@ -742,43 +594,6 @@ export function openGroupTaskModal(groupId, members = []) {
 }
 
 
-export function openPostTaskFlowModal({ finishedTitle, nextBlock }) {
-  openModal(
-    'Atividade Finalizada!',
-    `
-      <div class="modern-form">
-        <div class="form-section" style="text-align:center">
-          <div style="font-size:1.4rem;margin-bottom:4px">✓</div>
-          <div style="font-weight:600;font-size:0.98rem">${escapeHtml(finishedTitle || 'Atividade')}</div>
-          <p class="muted" style="font-size:0.82rem;margin:6px 0 0">
-            ${nextBlock ? `Próxima na fila: <strong>${escapeHtml(nextBlock.title)}</strong>` : 'Todas as atividades pendentes de hoje foram concluídas.'}
-          </p>
-        </div>
-
-        ${
-          nextBlock
-            ? `<button type="button" class="btn btn-primary btn-lg btn-full" data-flow-action="start-next" data-next-id="${escapeHtml(nextBlock.id)}">
-                 ▶ Iniciar próxima agora
-               </button>`
-            : ''
-        }
-
-        <div class="form-section">
-          <div class="form-section-title">Fazer uma pausa com alarme?</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="10" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 10 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="15" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 15 min</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-flow-action="break" data-min="20" data-next-id="${escapeHtml(nextBlock?.id || '')}">☕ 20 min</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-full" data-flow-action="dismiss">
-          Só finalizar (sem iniciar próxima)
-        </button>
-      </div>
-    `
-  );
-}
 
 export function openGroupGoalModal(group) {
   const existing = group?.collectiveGoal || {};
